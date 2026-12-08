@@ -308,7 +308,7 @@ Repository conventions:
 
 `SUMMARY.md` is the canonical publication order.
 
-`scripts/build_site.py` creates an isolated source tree, derives website navigation from `SUMMARY.md`, and builds the searchable GitHub Pages edition. The site provides persistent part and chapter navigation, full-text search, edit links, light and dark themes, previous and next navigation, social metadata, and responsive reading layouts. Website source customizations live under `site/` and `styles/site.css`.
+`scripts/build_site.py` creates an isolated source tree, derives website navigation from `SUMMARY.md`, and builds the searchable GitHub Pages edition. The website welcome page is authored in `site/home.md`; it introduces reading paths without duplicating chapter content. Chapter descriptions for search and sharing are derived from each chapter's opening paragraph during staging. The site provides persistent part and chapter navigation, full-text search, edit links for canonical chapters, light and dark themes, previous and next navigation, chapter-specific social metadata, a sitemap, and responsive reading layouts. Website source customizations live under `site/` and `styles/site.css`.
 
 The website build also generates `llms.txt` from that navigation. It points to the canonical Markdown files on `main` and contains no parallel chapter text. Assisted-reading guidance and answer evaluations use those chapters and their primary references as evidence.
 

@@ -134,9 +134,31 @@ def staged_text(source: Path) -> str:
     )
 
 
+def chapter_description(markdown: str) -> str:
+    """Derive search and sharing copy from a chapter's opening paragraph."""
+    after_title = markdown.partition("\n")[2]
+    for block in after_title.split("\n\n"):
+        paragraph = " ".join(block.splitlines()).strip()
+        if not paragraph or paragraph.startswith(("#", ">", "-", "|", "```", "<")):
+            continue
+        paragraph = re.sub(r"\[([^]]+)]\([^)]+\)", r"\1", paragraph)
+        paragraph = paragraph.replace("`", "").replace("*", "")
+        if len(paragraph) > 180:
+            paragraph = paragraph[:181].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+        return paragraph
+    raise ValueError("chapter has no opening paragraph")
+
+
 def copy_source(source: Path, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(staged_text(source), encoding="utf-8")
+    content = staged_text(source)
+    if source.is_relative_to(ROOT / "handbook"):
+        metadata = yaml.safe_dump(
+            {"description": chapter_description(content)},
+            allow_unicode=True,
+        )
+        content = f"---\n{metadata}---\n\n{content}"
+    destination.write_text(content, encoding="utf-8")
 
 
 def prepare_sources(summary_sources: list[Path]) -> None:
@@ -147,7 +169,10 @@ def prepare_sources(summary_sources: list[Path]) -> None:
         shutil.rmtree(OUTPUT)
     STAGING.mkdir(parents=True)
 
-    copy_source(ROOT / "README.md", STAGING / "index.md")
+    # The authored welcome page lives one level below the repository root.
+    # Rebase its local links when it becomes the staged website index.
+    home = staged_text(ROOT / "site" / "home.md").replace("](../", "](")
+    (STAGING / "index.md").write_text(home, encoding="utf-8")
     copy_source(SUMMARY, STAGING / "SUMMARY.md")
     for source in summary_sources:
         copy_source(source, STAGING / source.relative_to(ROOT))
@@ -159,6 +184,10 @@ def prepare_sources(summary_sources: list[Path]) -> None:
     asset_destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "assets" / "social-preview.png", asset_destination)
     shutil.copy2(ROOT / "assets" / "favicon.svg", STAGING / "assets" / "favicon.svg")
+    (STAGING / "robots.txt").write_text(
+        f"User-agent: *\nAllow: /\nSitemap: {SITE_URL}sitemap.xml\n",
+        encoding="utf-8",
+    )
 
 
 def write_config(navigation: list[dict[str, object]]) -> None:
@@ -322,7 +351,9 @@ def build() -> None:
     search = OUTPUT / "search" / "search_index.json"
     favicon = OUTPUT / "assets" / "favicon.svg"
     agent_index = OUTPUT / "llms.txt"
-    if not all(path.is_file() for path in (index, search, favicon, agent_index)):
+    robots = OUTPUT / "robots.txt"
+    sitemap = OUTPUT / "sitemap.xml"
+    if not all(path.is_file() for path in (index, search, favicon, agent_index, robots, sitemap)):
         raise RuntimeError("website build did not produce its required files")
     print(
         f"Built searchable website from {len(sources) + len(COMMUNITY_PAGES) + 2} "
