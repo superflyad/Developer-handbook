@@ -1,5 +1,5 @@
 ---
-description: A free, systems-first guide to Unix, Git, networking, cloud architecture, system design, and production debugging. Read 129 connected chapters online.
+description: A free, systems-first field guide to Unix, Git, networking, cloud architecture, system design, and production debugging. Read 129 connected chapters online.
 hide:
   - navigation
   - toc
@@ -9,112 +9,120 @@ hide:
 
 <section class="home-hero" aria-labelledby="home-title" markdown="1">
 
-<p class="home-eyebrow">An open handbook for working engineers <span aria-hidden="true">/</span> First edition</p>
+<div class="home-issue-line"><span>The Developer Handbook</span><span>Open field guide / Edition 01</span></div>
 
-# Understand the systems behind the software. {#home-title}
+<div class="home-cover-grid" markdown="1">
 
-Build the mental models that make unfamiliar tools, production failures, and architectural choices easier to reason about. One connected journey from Unix to operating real systems.
+<div class="home-cover-copy" markdown="1">
+
+<p class="home-kicker">Systems thinking for working engineers</p>
+
+# From the shell prompt to the production incident. {#home-title}
+
+A connected guide to the layers beneath everyday software work. Learn what each layer owns, where its boundaries fail, and how to investigate with evidence.
 
 <div class="home-actions" markdown="1">
 
-[Start reading →](../handbook/foundations/01-thinking-like-a-unix-developer.md){ .home-button .home-button--primary }
-[Explore the roadmap](../LEARNING_ROADMAP.md){ .home-button .home-button--secondary }
+[Read chapter 1 ↗](../handbook/foundations/01-thinking-like-a-unix-developer.md){ .home-button .home-button--primary }
+[View the full map](../SUMMARY.md){ .home-button .home-button--secondary }
 
 </div>
 
-<p class="home-hero-note">Free to read · Searchable online · Available as PDF, EPUB, DOCX, HTML, and Markdown</p>
+</div>
 
-<div class="home-orbit" aria-hidden="true"><span>01</span><span>Understand</span><span>02</span><span>Connect</span><span>03</span><span>Operate</span></div>
+<div class="home-system-map" aria-label="The handbook's learning path from local tools to production systems">
+  <div class="home-map-header"><span>System map</span><span>10 parts / 129 chapters</span></div>
+  <div class="home-map-row"><span>01</span><strong>Machine</strong><small>Unix · processes · files</small></div>
+  <div class="home-map-row"><span>02</span><strong>Workflow</strong><small>Git · automation · delivery</small></div>
+  <div class="home-map-row"><span>03</span><strong>Network</strong><small>packets · protocols · trust</small></div>
+  <div class="home-map-row"><span>04</span><strong>Production</strong><small>cloud · design · incidents</small></div>
+  <div class="home-map-footer">Study the layers. Trace the failure. <span aria-hidden="true">↗</span></div>
+</div>
+
+</div>
+
+<div class="home-colophon"><span>129 chapters across 10 parts</span><span>Free to read / Searchable / Downloadable</span></div>
 
 </section>
 
-<section class="home-proof" aria-label="Handbook at a glance">
-  <div><strong>129</strong><span>connected chapters</span></div>
-  <div><strong>10</strong><span>parts, one learning path</span></div>
-  <div><strong>6</strong><span>practical questions per chapter</span></div>
+<section class="home-index" aria-labelledby="home-index-title" markdown="1">
+
+<div class="home-section-label"><span>01 / Start here</span><span>Choose a layer</span></div>
+
+## Open at the layer you're working on. {#home-index-title}
+
+The handbook has a deliberate sequence. These entry points let you meet it where your current question begins.
+
+<div class="home-route" markdown="1">
+
+<span class="home-route-num">01</span>
+
+### Understand the machine
+
+Files, processes, streams, permissions, and the Unix habit of composition.
+
+[Start with Unix thinking ↗](../handbook/foundations/01-thinking-like-a-unix-developer.md)
+
+</div>
+
+<div class="home-route" markdown="1">
+
+<span class="home-route-num">02</span>
+
+### Own the change
+
+Git's object model, recovery, collaboration, and repeatable automation.
+
+[Enter Git mastery ↗](../handbook/git/24-why-git-works-repositories-objects-and-history.md)
+
+</div>
+
+<div class="home-route" markdown="1">
+
+<span class="home-route-num">03</span>
+
+### Follow the request
+
+Packets, naming, transport, security, and the contracts between layers.
+
+[Follow a packet ↗](../handbook/networking/50-a-packets-journey-through-the-network-stack.md)
+
+</div>
+
+<div class="home-route" markdown="1">
+
+<span class="home-route-num">04</span>
+
+### Investigate production
+
+Logs, traces, performance, incidents, and system design under real constraints.
+
+[Start with debugging ↗](../handbook/observability/118-debugging-as-hypothesis-testing.md)
+
+</div>
+
 </section>
 
-<section class="home-section" aria-labelledby="home-paths" markdown="1">
+<section class="home-principle" aria-labelledby="home-principle-title" markdown="1">
 
-<p class="home-kicker">Find your starting point</p>
+<div class="home-principle-meta"><span>02 / The method</span><span>From chapter 1</span></div>
 
-## A route for the problem in front of you {#home-paths}
+## A handbook for better engineering decisions. {#home-principle-title}
 
-The chapters build on one another, but you can start where your work needs a sharper model today.
+> Do not begin by asking which application can perform a task. Begin by asking how data can move through a sequence of small, reliable tools.
 
-<div class="home-card-grid" markdown="1">
+Each chapter asks what problem a concept solves, why it works that way, when to use it, and where its limits are. The goal is a model you can carry into the next unfamiliar system.
 
-<div class="home-card" markdown="1">
-
-<span class="home-card-number">01 / Foundations</span>
-
-### Build the machine in your head
-
-Understand processes, files, streams, permissions, and why small tools compose.
-
-[Begin with Unix thinking →](../handbook/foundations/01-thinking-like-a-unix-developer.md)
-
-</div>
-
-<div class="home-card" markdown="1">
-
-<span class="home-card-number">02 / Engineering workflow</span>
-
-### Make daily work deliberate
-
-Trace commands, recover Git history, automate repeatable work, and verify changes.
-
-[Explore Git mastery →](../handbook/git/24-why-git-works-repositories-objects-and-history.md)
-
-</div>
-
-<div class="home-card" markdown="1">
-
-<span class="home-card-number">03 / Production systems</span>
-
-### See across the stack
-
-Follow packets, reason about containers and cloud boundaries, and debug with evidence.
-
-[Start with networking →](../handbook/networking/50-a-packets-journey-through-the-network-stack.md)
-
-</div>
-
-</div>
-
-</section>
-
-<section class="home-section home-method" aria-labelledby="home-method-title" markdown="1">
-
-<div class="home-method-copy" markdown="1">
-
-<p class="home-kicker">The method</p>
-
-## Learn why, then learn how {#home-method-title}
-
-Each chapter starts with the problem a concept solves, shows the design tradeoffs, and brings the idea back to real engineering work. The goal is judgment you can carry to the next tool or platform.
-
-[See how to use the handbook →](../HOW_TO_USE_THIS_HANDBOOK.md)
-
-</div>
-
-<div class="home-method-panel" aria-label="The chapter learning loop">
-  <span>01 <b>Problem</b></span>
-  <span>02 <b>Model</b></span>
-  <span>03 <b>Tradeoffs</b></span>
-  <span>04 <b>Practice</b></span>
-</div>
+[How to use this handbook ↗](../HOW_TO_USE_THIS_HANDBOOK.md)
 
 </section>
 
 <section class="home-end" aria-labelledby="home-end-title" markdown="1">
 
-<p class="home-kicker">Keep exploring</p>
+<div class="home-section-label"><span>03 / Keep going</span><span>Open source / MIT</span></div>
 
-## Make it yours {#home-end-title}
+## Read it, use it, improve it. {#home-end-title}
 
-[Browse all 129 chapters](../SUMMARY.md) · [Download an edition](https://github.com/superflyad/Developer-handbook/releases/latest) · [Improve the handbook](../CONTRIBUTING.md)
-
-If a chapter helps, share its link with a colleague. Each chapter has a direct address and a chapter-specific title when shared.
+[Explore the learning roadmap](../LEARNING_ROADMAP.md) · [Download an edition](https://github.com/superflyad/Developer-handbook/releases/latest) · [Contribute a correction](../CONTRIBUTING.md)
 
 </section>
