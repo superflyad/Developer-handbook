@@ -555,7 +555,7 @@ Chapter 114 turns these failure mechanisms into containment design: deadlines, b
 
 - [Ongaro and Ousterhout: In Search of an Understandable Consensus Algorithm](https://raft.github.io/raft.pdf)
 - [Raft project: Publications and implementations](https://raft.github.io/)
-- [Apache ZooKeeper: Recipes and Solutions](https://zookeeper.apache.org/doc/current/recipes.html)
+- [Apache ZooKeeper: Recipes and Solutions](https://zookeeper.apache.org/doc/current/developer/recipes/)
 - [etcd: Concurrency API](https://etcd.io/docs/latest/dev-guide/api_concurrency_reference_v3/)
 - [Kubernetes: Leases](https://kubernetes.io/docs/concepts/architecture/leases/)
 - [Kubernetes: Coordinated leader election](https://kubernetes.io/docs/concepts/cluster-administration/coordinated-leader-election/)
