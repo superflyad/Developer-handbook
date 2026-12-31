@@ -43,7 +43,7 @@ git switch topic
 git rebase main
 ```
 
-Git finds commits unique to `topic`, moves the branch's starting point to `main`, and applies their changes in order. Inspect the result:
+In this linear example, Git replays the topic commits in order on top of `main`. If upstream already contains an equivalent patch, Git may skip that commit. Inspect both the resulting series and its overall diff.
 
 ```bash
 git status
@@ -159,7 +159,39 @@ A coherent private series reduces review noise, while respecting the publication
 
 ## Practical Observation
 
-In a disposable repository, create `main` and a two-commit `topic`, advance `main` independently, and record `git rev-parse topic` before and after `git rebase main`. Compare `git log --graph --all` and the final diff. Confirm that the topic's behavior remains while its commit IDs change. Never run this exercise on this handbook's live history.
+Run this in Bash or Git Bash. It creates a disposable repository and a two-commit topic so you can compare both versions of the series.
+
+```bash
+lab=$(mktemp -d)
+cd -- "$lab" || exit 1
+git init -q -b main
+git config --local user.name 'Handbook Lab'
+git config --local user.email handbook@example.invalid
+git config --local commit.gpgSign false
+git commit --allow-empty -qm 'Start project'
+base=$(git rev-parse HEAD)
+
+git switch -c topic
+printf '%s\n' 'hello' > greeting.txt
+git add -- greeting.txt
+git commit -qm 'Add greeting'
+printf '%s\n' 'goodbye' >> greeting.txt
+git commit -qam 'Add farewell'
+before=$(git rev-parse HEAD)
+
+git switch main
+printf '%s\n' 'Demo project' > README.md
+git add -- README.md
+git commit -qm 'Describe project'
+
+git switch topic
+git rebase main
+git range-diff "$base..$before" main..topic
+git diff --name-status "$before" topic
+cat greeting.txt
+```
+
+The range comparison matches both commits with `=` and shows new commit IDs. Comparing the two tip snapshots shows the README as an addition from the new base. The greeting file keeps both lines. Use the range comparison to review the patch sequence, then run the behavior checks appropriate to the new base.
 
 ## Looking Ahead
 
@@ -169,4 +201,5 @@ Rebase changes commit identity intentionally. Chapter 33 separates that from rec
 
 - [Git rebase](https://git-scm.com/docs/git-rebase)
 - [Git cherry-pick](https://git-scm.com/docs/git-cherry-pick)
+- [Git range-diff](https://git-scm.com/docs/git-range-diff)
 - [Pro Git: Rebasing](https://git-scm.com/book/en/v2/Git-Branching-Rebasing)
