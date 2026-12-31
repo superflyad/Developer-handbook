@@ -448,6 +448,25 @@ Rank by consequence and uncertainty, not numerical precision alone. An untested 
 
 Each stage has an exit criterion, not merely a date.
 
+### Practice: decide whether to cut over a shadow index
+
+Atlas Tasks proposes a new search projection without changing the authoritative task database. Both indexers process the same authorized synthetic changes. Keep the existing index serving reads until the review decision. For each accepted task revision, probe both read paths and record whether that revision becomes visible within 60 seconds. Finalize the measurement window only after each included revision's deadline has elapsed.
+
+The rehearsal produces the following evidence. The three revision counts account for the same 1,000 committed changes, including changes absent from one read path. The example allows 120 seconds before classifying a revision as still missing. Every probe checks visibility within the same tenant scope. The latency row summarizes the probe requests, including responses that arrive before the expected revision is visible.
+
+| Observation | Existing index | Shadow index |
+| --- | ---: | ---: |
+| Revisions visible within 60 seconds | 1,000 | 921 |
+| Revisions first visible after 60 seconds and by 120 seconds | 0 | 60 |
+| Revisions still missing at 120 seconds | 0 | 19 |
+| Search request p95, including successful stale replies | 270 ms | 220 ms |
+
+Decide what to hold, what may continue, and what evidence could advance the cutover. Check the arithmetic and distinguish request latency from projection freshness.
+
+Hold the search cutover. The shadow index returns responses faster in this sample, and 79 submitted changes still miss the stated 60-second target. Keep authoritative writes and the existing read path in service. Trace a small sample across commit, outbox, broker acknowledgment, consumer checkpoint, and indexed revision. Treat late and missing changes as separate investigation cases. Preserve the input revision and both index configurations so the comparison can be reproduced.
+
+Before a new review, rerun the comparison at the planned load and during a bounded consumer restart. Check that the new projection respects tenant visibility and stops serving deleted data. Record which reader switches, who can switch it back, and whether the original projection can catch up if any consumers have already moved. [Google SRE's canary guidance](https://sre.google/workbook/canarying-releases/) supports comparing an evaluated cohort with an existing control. This rehearsal compares isolated projection paths using the same committed inputs.
+
 ## 22. Conduct the review as a working session
 
 Distribute the brief, requirements, diagrams, estimates, ADRs, and risk register before the meeting. Reviewers annotate questions asynchronously. The live session focuses on disputed assumptions and cross-domain effects.
