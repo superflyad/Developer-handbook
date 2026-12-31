@@ -829,6 +829,21 @@ AWS examples favor local validation, emulation where faithful, free or low-cost 
 
 Part IX develops a repeatable design method for systems whose requirements exceed one component. It emphasizes explicit constraints, tradeoffs, failure modes, evolution, and decision records over interview-style memorization.
 
+### Choose the design decision you need to make
+
+Start with the decision blocking a design review. Bring the output from the chapter into [the complete design review](handbook/system-design/117-a-complete-system-design-review.md) so reviewers can challenge the same assumptions.
+
+| If you need to decide | Start here | Bring to the review |
+| --- | --- | --- |
+| What success means for a user journey | [Requirements and system model](handbook/system-design/106-from-requirements-to-a-system-model.md) | The initiating event, the visible result, its clock, and the eligible population |
+| How a client can safely change shared state | [Interface contracts](handbook/system-design/107-interfaces-contracts-and-evolution.md) and [transaction isolation](handbook/system-design/110-consistency-transactions-and-concurrent-change.md) | A stale-write or concurrent-history test and the client's next step after a conflict |
+| Where data belongs and what will become hot | [Storage selection](handbook/system-design/108-data-models-and-storage-selection.md) and [capacity and partitioning](handbook/system-design/109-capacity-partitioning-and-horizontal-scale.md) | A declared invariant, the hottest key's work, and the cross-partition read cost |
+| Whether derived or asynchronous state is safe | [Caching](handbook/system-design/111-caching-as-a-consistency-tradeoff.md) and [messaging](handbook/system-design/112-messaging-events-and-asynchronous-workflows.md) | A delayed fill or failed publication history, with the authoritative state identified |
+| Which component owns work during a failure | [Coordination](handbook/system-design/113-coordination-leadership-and-distributed-time.md) and [failure containment](handbook/system-design/114-resilience-timeouts-retries-and-failure-containment.md) | The mechanism that fences late effects, the remaining deadline, and the owner of unfinished cleanup |
+| Whether a decision can survive a permission change or a failed rehearsal | [Multi-tenant boundaries](handbook/system-design/115-security-privacy-and-multi-tenant-boundaries.md) and [architecture decisions](handbook/system-design/116-architecture-decisions-tradeoffs-and-evolution.md) | The enforcement points and the evidence that would reopen the decision |
+
+A useful review output names what can proceed, what needs a rehearsal, and the exact failure that would stop a rollout. Use the capstone's shadow-index comparison to practice making that decision from evidence.
+
 ### Phase 1: Requirements and boundaries
 
 #### Chapter 106: From Requirements to a System Model
