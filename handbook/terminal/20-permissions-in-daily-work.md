@@ -63,7 +63,7 @@ For a regular file:
 - write permits modifying content,
 - execute permits requesting execution as a program, subject to format and other checks.
 
-Write permission on a file does not necessarily grant permission to remove its directory entry. Removal modifies the containing directory.
+Removing a name ordinarily requires write and search permission on its containing directory and search permission along the path. A read-only file can still be removed by a caller with that directory authority. Sticky directories and other policy can restrict removal further. See [POSIX unlink](https://pubs.opengroup.org/onlinepubs/9799919799/functions/unlink.html).
 
 Likewise, read permission does not guarantee meaningful interpretation, and execute permission does not turn arbitrary bytes into a valid executable.
 
@@ -72,22 +72,22 @@ Likewise, read permission does not guarantee meaningful interpretation, and exec
 For a directory:
 
 - read permits listing entry names,
-- write permits creating or removing directory entries, subject to additional rules,
+- write allows changes to directory entries when the caller also has search permission and satisfies the operation's other checks,
 - execute means **search**: resolving names through that directory.
 
 These combinations produce behavior that surprises people. A process may know a pathname but be unable to resolve it without search permission on a parent. It may search a directory without being allowed to list every name.
 
-To open `/srv/app/config/settings`, the process needs appropriate search access through `/srv`, `/srv/app`, and `/srv/app/config`, plus access to the final object.
+To open `/srv/app/config/settings`, the process needs search access through each directory on the resolved path, including `/srv`, `/srv/app`, and `/srv/app/config`. The operation also needs the applicable access to `settings`. See [Linux path resolution](https://man7.org/linux/man-pages/man7/path_resolution.7.html).
 
 ## 6. Symbolic `chmod` expresses a relative policy
 
 Symbolic modes name a class, operation, and permissions:
 
 ```bash
-chmod u+x -- tool
-chmod g-w -- report.txt
-chmod o= -- secret.txt
-chmod u=rw,g=r,o= -- report.txt
+chmod u+x tool
+chmod g-w report.txt
+chmod o= secret.txt
+chmod u=rw,g=r,o= report.txt
 ```
 
 Classes are:
@@ -99,7 +99,7 @@ o  other
 a  all classes
 ```
 
-Operators add (`+`), remove (`-`), or set exactly (`=`). Symbolic forms are often clearer during review because they communicate the intended change.
+Operators add (`+`), remove (`-`), or set (`=`) permission bits for the classes named. Specify the class when the change must have the same meaning under different creation masks. In a form such as `chmod +x tool`, the omitted class allows the current `umask` to limit which bits are changed. See [POSIX chmod](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/chmod.html).
 
 ## 7. Octal modes encode complete bit sets
 
@@ -123,12 +123,12 @@ Add them within each class:
 Examples:
 
 ```bash
-chmod 600 -- private-key
-chmod 644 -- public-document
-chmod 750 -- team-tool
+chmod 600 private-key
+chmod 644 public-document
+chmod 750 team-tool
 ```
 
-Numeric modes compactly set a complete policy. They can also erase bits unintentionally when used without inspecting current state. Never cargo-cult a number without translating it into required operations.
+Numeric modes set the ordinary permission bits for all three classes at once. Check the existing mode first so you preserve access the workflow still needs. Treat special bits and ACLs as additional policy.
 
 ## 8. Execute is not a general “fix access” bit
 
@@ -154,8 +154,8 @@ id
 Administrative commands may include:
 
 ```bash
-chown user -- file
-chgrp developers -- file
+chown user file
+chgrp developers file
 ```
 
 Changing ownership affects who controls future permission changes and may have security consequences. Recursive ownership changes are broad mutations and can break applications whose files intentionally have different owners.
@@ -174,14 +174,13 @@ umask 027
 A useful model is:
 
 ```text
-requested creation mode
-minus bits prohibited by umask
-= initial permission bits
+requested permission bits AND complement of umask
+= initial permission bits under the ordinary mode-bit rules
 ```
 
-It is not always correct to describe this as ordinary decimal or octal subtraction. The operation clears masked bits from the requested mode.
+For example, an application requesting mode `0666` with mask `027` gets `0640` under ordinary mode-bit rules. The mask can clear bits from the request. It cannot add execute permission that the application never requested. Changing the mask affects future creations, and a subshell can set it without changing its parent's mask. See [POSIX umask](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/umask.html).
 
-Files are commonly created without execute bits even under a permissive mask because the creating application did not request execution. Existing files are not retroactively changed when `umask` changes.
+On Linux, a parent directory's default ACL changes the creation rule. The new object inherits an ACL from the parent and permissions absent from the application's requested mode are cleared. See [Linux umask](https://man7.org/linux/man-pages/man2/umask.2.html) and [Linux ACLs](https://man7.org/linux/man-pages/man5/acl.5.html).
 
 ## 11. Privilege escalation crosses a security boundary
 
@@ -219,7 +218,7 @@ These special bits solve specific shared-directory problems. Apply them only aft
 
 Access control lists can grant or restrict permissions for additional users and groups. Tools such as `getfacl` and `setfacl` are common on Linux but not universal.
 
-An ACL indicator may appear beside the mode in a long listing. Effective access can differ from a naive reading of nine mode characters because an ACL mask limits named user or group entries.
+An ACL indicator may appear beside the mode in a long listing. On Linux, an extended ACL's mask limits the owning group and named user and group entries. When the ACL has a mask, the mode's group-class bits correspond to that mask. Inspect the ACL entries to see which of those permissions the requesting identity can actually use. See [Linux ACLs](https://man7.org/linux/man-pages/man5/acl.5.html).
 
 Do not erase ACLs with a broad `chmod` operation while diagnosing. Inspect the extended policy first.
 
@@ -284,7 +283,7 @@ Existing processes retain their credential state until an appropriate new sessio
 | Privilege boundary | root/capabilities and `sudo` policy | root and `sudo` policy | access tokens and UAC elevation |
 | Additional controls | SELinux/AppArmor, namespaces, mounts | sandboxing, flags, system protections | integrity levels, Defender controls, sharing rules |
 
-Git can store an executable bit, but it does not preserve a complete cross-platform permission policy.
+Git records the executable distinction for regular files. Inspect filesystem policy with native tools, such as [PowerShell Get-Acl](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-acl) for Windows security descriptors.
 
 ## Core Computer Science Concept
 
@@ -342,18 +341,58 @@ Precise fixes prevent recurring elevation, broken ownership, overexposure, and r
 
 ## Practical Observation
 
-In a disposable directory on macOS or Linux:
+Use Bash as an ordinary user on a Linux or macOS filesystem that enforces Unix modes. The exercise creates and changes only its own temporary files. Predict whether each access will need read permission on the directory, search permission on it, or both.
+
+<!-- bash-exercise: unix-directory-permissions -->
 
 ```bash
-mkdir private
-printf '%s\n' 'draft' > private/report.txt
-chmod 600 private/report.txt
-chmod 700 private
-ls -ld private private/report.txt
-umask
+(
+  set -eu
+  umask 077
+  practice=$(mktemp -d)
+  printf 'practice=%s\n' "$practice"
+  cd -- "$practice"
+
+  mkdir private
+  printf '%s\n' 'draft' > private/report.txt
+  ls -ld -- private private/report.txt
+
+  chmod u-x private
+  entries=$(command ls -1 -- private)
+  test "$entries" = report.txt
+  printf '%s\n' "$entries"
+  if cat -- private/report.txt >/dev/null 2>&1; then
+    printf '%s\n' 'unexpected read without directory search permission' >&2
+    exit 1
+  fi
+
+  chmod u+x,u-r private
+  test "$(cat -- private/report.txt)" = draft
+  if command ls -1 -- private >/dev/null 2>&1; then
+    printf '%s\n' 'unexpected listing without directory read permission' >&2
+    exit 1
+  fi
+  cat -- private/report.txt
+
+  chmod u+r private
+  rm -- private/report.txt
+  rmdir -- private
+  cd ..
+  rmdir -- "$practice"
+)
 ```
 
-Translate every mode into owner, group, and other operations. Then explain separately what another user would need to list `private`, resolve `private/report.txt`, read it, replace its contents, and remove its name.
+With ordinary mode bits, the listing shows a `700` directory and a `600` file. After search permission is removed, `ls -1` can still list `report.txt`, but opening that name fails. Restoring search permission lets you read the known file even after directory read permission is removed. If either result differs, check the effective identity, ACLs, and filesystem behavior before drawing a conclusion from the mode alone.
+
+## References
+
+- [POSIX chmod](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/chmod.html)
+- [POSIX umask](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/umask.html)
+- [POSIX unlink](https://pubs.opengroup.org/onlinepubs/9799919799/functions/unlink.html)
+- [Linux path resolution](https://man7.org/linux/man-pages/man7/path_resolution.7.html)
+- [Linux umask](https://man7.org/linux/man-pages/man2/umask.2.html)
+- [Linux ACLs](https://man7.org/linux/man-pages/man5/acl.5.html)
+- [PowerShell Get-Acl](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-acl)
 
 ## Looking Ahead
 
