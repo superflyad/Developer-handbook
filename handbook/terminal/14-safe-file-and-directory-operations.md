@@ -21,17 +21,17 @@ Thinking only in terms of visible files hides important behavior. A rename withi
 
 ## 2. Work in an intentionally disposable boundary
 
-Practice in a new directory whose exact path you can inspect:
+Start a fresh Bash session on Linux or macOS. Create a private practice directory and enter it only after creation succeeds.
 
 ```bash
-practice=$(mktemp -d)
+practice=$(mktemp -d) || exit 1
 printf 'practice=%q\n' "$practice"
 cd -- "$practice" || exit 1
 ```
 
 Do not practice destructive commands in a repository, home directory, mounted share, or directory selected through an unchecked variable.
 
-The safety boundary is not “I plan to be careful.” It is an isolated location with no valuable contents.
+The new directory gives you a location with no valuable contents.
 
 ## 3. Create directories with explicit intent
 
@@ -44,17 +44,7 @@ mkdir -p reports/2026/september
 
 Without `-p`, a missing parent is an error. With `-p`, required parent directories are created and existing directories do not cause the same failure.
 
-This makes `mkdir -p` useful for ensuring a path exists, but it can also conceal a mistaken path. Print or validate paths before using it with expanded variables.
-
-```bash
-destination="$practice/reports/2026"
-case $destination in
-  "$practice"/*) mkdir -p -- "$destination" ;;
-  *) printf '%s\n' 'refusing path outside practice area' >&2 ;;
-esac
-```
-
-This is an illustration of boundary checking, not a complete secure-deletion framework.
+Use fixed relative paths in the practice directory. If a real workflow accepts a path from elsewhere, check how it resolves and who can change its parent directories. A string prefix only compares text. Components such as `..` and symbolic links can lead to a different directory. See [Chapter 13](13-navigation-and-path-resolution.md) for logical and physical paths.
 
 ## 4. `touch` primarily changes timestamps
 
@@ -78,7 +68,7 @@ The basic interface is:
 
 ```bash
 cp -- source.txt destination.txt
-cp -R -- source-directory destination-directory
+cp -RP -- source-directory destination-directory
 ```
 
 Before copying, answer:
@@ -89,28 +79,19 @@ Before copying, answer:
 - Is the destination on the same machine and filesystem?
 - How will partial failure be detected?
 
-Plain `cp` is suitable for ordinary files. Archival copies and deployments often need stronger preservation or transactional guarantees than a default recursive copy provides.
+`-R` recurses into directories. `-P` explicitly copies source symbolic links as links. Existing destination entries can still influence where `cp` writes. Check the [GNU `cp` manual](https://www.gnu.org/software/coreutils/manual/html_node/cp-invocation.html) for its handling of destination symlinks. Archival copies and deployments may also require preservation of metadata or a separate publication step.
 
 ## 6. Destination interpretation depends on state
 
-These commands do not mean the same thing when `archive` exists as a directory:
+If `archive` is an existing directory, both `cp report.txt archive` and `cp report.txt archive/report.txt` write `archive/report.txt` when that name is absent or names an ordinary file, assuming the necessary permissions. If `archive` is absent, the first creates a regular file called `archive` and the second fails because the parent directory is missing.
+
+Include the output name when the parent directory must already exist.
 
 ```bash
-cp report.txt archive
-cp report.txt archive/report.txt
-```
-
-The first may create `archive/report.txt`; if `archive` is absent, it creates a file named `archive`. This state-dependent interpretation is convenient interactively and risky in automation.
-
-Validate the required type:
-
-```bash
-test -d archive || {
-  printf '%s\n' 'archive directory is missing' >&2
-  exit 1
-}
 cp -- report.txt archive/report.txt
 ```
+
+This form can still follow a link in the path. If `archive/report.txt` is itself a directory, `cp` can write another `report.txt` inside it. GNU `cp` also supports [explicit target directory options](https://www.gnu.org/software/coreutils/manual/html_node/Target-directory.html).
 
 ## 7. Overwrite protection is a policy choice
 
@@ -141,9 +122,9 @@ Within one filesystem, `mv` can often rename an entry atomically:
 mv -- report.tmp report.txt
 ```
 
-Readers generally see either the old name or the new name rather than partial file contents. This makes a validated temporary file followed by a same-filesystem rename a valuable publication pattern.
+When `mv` replaces an existing regular file using POSIX `rename()`, the destination name stays visible throughout the operation. New opens of that name can reach the old or new file during the transition. A reader that already opened the old file can keep reading it through its open descriptor. This makes a fully written and validated temporary file in the destination directory useful for publishing at one pathname. Crash durability has additional requirements covered in [Chapter 41](../operating-systems/41-space-allocation-caching-and-durability.md). See [POSIX `rename()`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/rename.html).
 
-Across filesystems, an implementation may need to copy and then remove. That operation has a larger failure window and different performance characteristics. Do not assume every `mv` is a cheap atomic rename.
+Across filesystems, GNU `mv` falls back to copying and removes the source only after a successful copy. The replacement no longer has the visibility guarantees of a rename, and copying can take substantially longer. See the [GNU `mv` manual](https://www.gnu.org/software/coreutils/manual/html_node/mv-invocation.html).
 
 ## 9. Removal usually removes a name
 
@@ -153,7 +134,7 @@ For a regular file:
 rm -- obsolete.txt
 ```
 
-The command requests removal of a directory entry. Storage is reclaimable when the filesystem no longer has relevant links or open references. A process that already has the file open may continue accessing it even after the name disappears.
+The command requests removal of a directory entry. With POSIX `unlink()`, other hard links continue to name the file. After the last link is removed, open references can still keep the contents available until those references close. See [POSIX `unlink()`](https://pubs.opengroup.org/onlinepubs/9799919799/functions/unlink.html).
 
 This explains a common operational surprise: deleting a large active log may not immediately free space until the writer closes its open file descriptor.
 
@@ -211,7 +192,7 @@ Safety needs both syntactic and semantic checks:
 
 ```text
 quote the value     → preserve its argument boundary
-validate the value  → prove it belongs to the intended scope
+resolve the path    → check its scope under the expected directory
 inspect the object  → understand current state
 ```
 
@@ -259,7 +240,7 @@ They preserve argument boundaries. They cannot validate intent.
 
 ### “Interactive prompts make automation safe”
 
-Prompts require a person and a terminal. Automated safety needs explicit preconditions and failure behavior.
+Interactive use relies on a person reading and answering the prompt. A command can also read the response from redirected standard input. Automation needs explicit preconditions and failure behavior.
 
 ### “A recursive flag is just a convenience”
 
@@ -332,18 +313,56 @@ Precise operations prevent rework, data loss, blocked automation, and time-consu
 
 ## Practical Observation
 
-In a disposable directory on macOS or Linux:
+Use Bash on Linux or macOS. Before running the exercise, predict what a reader opening `report.txt` would see if validation rejects `report.next`.
 
 ```bash
-printf '%s\n' 'version 1' > report.txt
-cp -- report.txt report.backup
-printf '%s\n' 'version 2' > report.next
-mv -- report.next report.txt
-printf 'current: '; cat report.txt
-printf 'backup:  '; cat report.backup
+(
+  set -eu
+  practice=$(mktemp -d)
+  printf 'practice=%s\n' "$practice"
+  cd -- "$practice"
+
+  printf '%s\n' 'version=1' > report.txt
+  cp -- report.txt report.backup
+
+  printf '%s\n' 'incomplete' > report.next
+  if grep -qx 'version=2' report.next; then
+    mv -- report.next report.txt
+  else
+    printf '%s\n' 'validation rejected the staged report'
+  fi
+  grep -qx 'version=1' report.txt
+
+  printf '%s\n' 'version=2' > report.next
+  grep -qx 'version=2' report.next
+  mv -- report.next report.txt
+  grep -qx 'version=2' report.txt
+  test ! -e report.next
+  printf '%s\n' 'published version 2'
+
+  cp -- report.backup report.next
+  grep -qx 'version=1' report.next
+  mv -- report.next report.txt
+  cmp -- report.backup report.txt
+  printf '%s\n' 'restored version 1'
+
+  rm -- report.txt report.backup
+  cd ..
+  rmdir -- "$practice"
+)
 ```
 
-Identify which steps create content, which create another name or object, and which transition could publish a completely written file at one pathname.
+The output reports a rejection, then publication, then recovery. The `grep -qx` checks require an exact matching line in these one-line files. A failed check outside the `if` stops the exercise and leaves the temporary directory available for inspection. The parent shell stays in its original directory.
+
+Apply the same sequence to a generated configuration by substituting the application's own validation command. If other processes depend on the file, use the owning service's reload procedure and verify the configuration it actually loaded.
+
+## References
+
+- [POSIX rename](https://pubs.opengroup.org/onlinepubs/9799919799/functions/rename.html)
+- [POSIX unlink](https://pubs.opengroup.org/onlinepubs/9799919799/functions/unlink.html)
+- [GNU Coreutils cp](https://www.gnu.org/software/coreutils/manual/html_node/cp-invocation.html)
+- [GNU Coreutils mv](https://www.gnu.org/software/coreutils/manual/html_node/mv-invocation.html)
+- [GNU Coreutils target directory options](https://www.gnu.org/software/coreutils/manual/html_node/Target-directory.html)
 
 ## Looking Ahead
 
