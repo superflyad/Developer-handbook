@@ -304,8 +304,7 @@ fi
 attempts=$1
 path=$2
 
-if [[ ! $attempts =~ ^[0-9]+$ ]] || \
-    (( attempts < 1 || attempts > 10 )); then
+if [[ ! $attempts =~ ^([1-9]|10)$ ]]; then
     printf 'ATTEMPTS must be an integer from 1 through 10\n' >&2
     exit 64
 fi
@@ -339,14 +338,16 @@ printf 'not ready after %d attempts: %s\n' "$attempts" "$path" >&2
 exit 75
 ```
 
-The file can change immediately after the check; this program reports an observation, not a durable lock. A real consumer must open and validate the file under its own race and trust model.
+The argument matches one of the ten allowed decimal strings before it reaches arithmetic. A digits-only test would admit leading zeros, which Bash can interpret as octal, and arbitrarily large values, which Bash evaluates with fixed-width arithmetic. The regular expression makes the accepted set explicit.
+
+The file can change immediately after the check. A consumer must open and validate it under its own race and trust model.
 
 ## 14. Test every control-flow edge
 
 In a disposable directory, test the example with:
 
 - zero, one, and too many arguments;
-- nonnumeric, zero, and excessive attempt counts;
+- invalid spelling such as `08`, a nonnumeric value, zero, and an excessive attempt count;
 - a file that already exists;
 - a missing file that remains missing;
 - a file created during the wait;
@@ -410,7 +411,17 @@ It prevents false-success pipelines, infinite retries, hidden status loss, subsh
 
 ## Practical Observation
 
-Save the bounded polling example in a disposable directory and syntax-check it. Exercise every case in its test list, capturing stdout, stderr, status, and elapsed time separately. Explain which failures are expected control flow and which indicate a broken invocation, then delete the directory.
+Save the example as `wait-for-file.sh` in a disposable directory. Run `bash -n wait-for-file.sh`, then create a file named `ready [1].txt` and compare these outcomes.
+
+| Invocation | Expected evidence |
+| --- | --- |
+| `bash wait-for-file.sh 1 'ready [1].txt'` | Exit 0 and the exact pathname on stdout. |
+| `bash wait-for-file.sh 08 'ready [1].txt'` | Exit 64 and the attempt-count diagnostic on stderr. |
+| `bash wait-for-file.sh 18446744073709551617 'ready [1].txt'` | Exit 64 before the polling loop. |
+| `bash wait-for-file.sh 1 missing.txt` | Exit 75 and the final not-ready message on stderr. |
+| `bash wait-for-file.sh 3 arriving.txt` with the file created from a second terminal after the first retry message | Exit 0 and the new file's name on stdout. |
+
+Capture stdout and stderr separately and record the status immediately after each run. Compare exit 64, which means the invocation needs correction, with exit 75, which means the observed file was still unavailable at the limit.
 
 ## Looking Ahead
 
@@ -421,4 +432,5 @@ Correct control flow still fails when records are represented ambiguously. Chapt
 - [GNU Bash Reference Manual: Conditional Constructs](https://www.gnu.org/software/bash/manual/html_node/Conditional-Constructs.html)
 - [GNU Bash Reference Manual: Pipelines](https://www.gnu.org/software/bash/manual/html_node/Pipelines.html)
 - [GNU Bash Reference Manual: The Set Builtin](https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html)
+- [GNU Bash `bash(1)`: Shell Arithmetic](https://man7.org/linux/man-pages/man1/bash.1.html#ARITHMETIC_EVALUATION)
 - [POSIX Shell Command Language](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html)
