@@ -652,6 +652,45 @@ Chapters 106–108 turn an ambiguous request into a measurable system model, sta
 
 Chapter 109 derives capacity and partitioning decisions from workload estimates, queueing relationships, bottleneck evidence, hotspot behavior, replication purpose, autoscaling delay, and rebalancing cost.
 
+### Practice: check what a successful restore actually contains
+
+A backup restores successfully after a release. Before declaring the report service recovered, find which confirmed reports are present. In this Python 3.11+ fixture the source database receives a new row after the backup. Restore into another temporary file.
+
+```python
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+QUERY = "SELECT id, retry_limit FROM reports ORDER BY id"
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    active, backup, restored = (root / f"{name}.db" for name in ("active", "backup", "restored"))
+
+    with closing(sqlite3.connect(active)) as source:
+        source.execute("CREATE TABLE reports (id TEXT PRIMARY KEY, retry_limit INTEGER)")
+        source.execute("INSERT INTO reports VALUES (?, ?)", ("r17", 2))
+        source.commit()
+        with closing(sqlite3.connect(backup)) as snapshot:
+            source.backup(snapshot)
+
+        source.execute("INSERT INTO reports VALUES (?, ?)", ("r18", 0))
+        source.commit()
+        live_rows = source.execute(QUERY).fetchall()
+
+    with closing(sqlite3.connect(backup)) as snapshot, closing(sqlite3.connect(restored)) as target:
+        snapshot.backup(target)
+        assert target.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        recovered_rows = target.execute(QUERY).fetchall()
+
+    assert live_rows == [("r17", 2), ("r18", 0)]
+    assert recovered_rows == [("r17", 2)]
+    print("restore opened and passed integrity checking; r18 still needs recovery")
+```
+
+[Python documents SQLite's backup interface](https://docs.python.org/3.14/library/sqlite3.html#sqlite3.Connection.backup). [SQLite describes the checks performed by `quick_check`](https://sqlite.org/pragma.html#pragma_quick_check). Keep the snapshot identity, expected application records, and recovered records with the result. A production recovery decision also needs the permitted data-loss window and an owned way to recover or reconcile missing work.
+
 ## References
 
 - [PostgreSQL: Constraints](https://www.postgresql.org/docs/current/ddl-constraints.html)
