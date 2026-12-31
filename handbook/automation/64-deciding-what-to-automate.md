@@ -55,10 +55,11 @@ Do not automate around a broken ownership boundary merely because its symptoms a
 
 ## 4. Evaluate frequency and scale together
 
-Estimate workload using observable units:
+Estimate workload using observable units. For comparable executions, multiply the number of runs by the sum of active minutes contributed by all participants per run. When routine and exception cases differ, estimate them separately.
 
 ```text
-annual human load = executions × active time × people per execution
+active human time = routine runs × routine person-minutes per run
+                  + exception runs × exception person-minutes per run
 ```
 
 Then add interruption and coordination costs that the simple product misses. A two-minute page at night is not equivalent to two planned minutes during business hours.
@@ -66,6 +67,8 @@ Then add interruption and coordination costs that the simple product misses. A t
 Consider future scale carefully. Automation can be justified before current manual time exceeds development time when consistency, response speed, security, or error reduction matters. Conversely, speculative volume is not evidence.
 
 Track distributions rather than one average. The slowest and riskiest cases may contain exceptions that invalidate a proposed single path.
+
+When estimating savings, include the work that remains after the change. Budget for exception handling, review, and maintenance. Divide the up-front cost by the weekly net savings to estimate when the investment recovers its time cost. This calculation requires positive weekly savings and assumes the workload and operating costs stay near the estimate.
 
 ## 5. Classify variability
 
@@ -285,7 +288,18 @@ It avoids automating unnecessary work, building unused frameworks, scaling unsta
 
 ## Practical Observation
 
-Choose one repeated task you know well and observe three recent executions or records. Complete the automation contract and readiness review without writing code. Classify the next step as eliminate, stabilize, assist, or automate, and name one metric that could prove the decision improved the system.
+Estimate whether a review aid saves active operator time. In this example, a team validates 30 reports each week. Each report takes three minutes to assemble and review. Six reports need eight additional minutes of exception investigation.
+
+| Weekly work | Manual process | Proposed review aid |
+| --- | ---: | ---: |
+| Routine work on 30 reports | 90 min | 15 min |
+| Extra investigation on six exceptions | 48 min | 48 min |
+| Maintain the review aid | 0 min | 30 min |
+| Total active time | 138 min | 93 min |
+
+The proposal assumes each routine review falls to 30 seconds. The weekly net saving is 45 minutes. At six hours to build and validate the aid, the estimated break-even point is eight weeks. If volume falls to 15 reports per week with the same exception share and maintenance time, the weekly saving falls to 7.5 minutes and break-even moves to 48 weeks.
+
+Repeat the estimate for a task you know. Sample three recent executions, include each participant's active time, and record where you are using estimates. Complete the readiness review and choose eliminate, stabilize, assist, or automate. If you choose to build an aid, use the first few real runs to check the projected review time and count how many cases still need human intervention.
 
 ## Looking Ahead
 
