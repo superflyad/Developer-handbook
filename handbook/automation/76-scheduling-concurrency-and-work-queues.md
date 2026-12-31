@@ -632,6 +632,46 @@ Run the queue example and change the lease from ten seconds to two while advanci
 
 Part VI now has stable code, evidence, recovery, build, schedule, and ownership boundaries. Chapter 77 integrates them into a complete CI/CD lifecycle that builds once, promotes immutable artifacts, constrains credentials and environments, and preserves rollback evidence.
 
+### Practice: distinguish queued cancellation from active work
+
+A rollout controller asks the worker to cancel queued work. Test both a pending job and a job already executing before deciding whether shutdown is complete. This Python 3.11+ fixture holds the only worker at a barrier while the second job waits.
+
+```python
+from concurrent.futures import CancelledError, ThreadPoolExecutor
+from threading import Event
+
+started = Event()
+finish = Event()
+
+
+def active_job():
+    started.set()
+    if not finish.wait(timeout=10):
+        raise TimeoutError("the fixture did not release the active job")
+    return "first job finished"
+
+
+with ThreadPoolExecutor(max_workers=1) as pool:
+    active = pool.submit(active_job)
+    try:
+        assert started.wait(timeout=5)
+        queued = pool.submit(lambda: "second job ran")
+        assert queued.cancel()
+        assert not active.cancel()
+    finally:
+        finish.set()
+
+    assert active.result(timeout=5) == "first job finished"
+    try:
+        queued.result(timeout=5)
+    except CancelledError:
+        print("pending job canceled; running job finished")
+    else:
+        raise AssertionError("the pending job ran")
+```
+
+[Python specifies when a future can be canceled](https://docs.python.org/3.14/library/concurrent.futures.html#concurrent.futures.Future.cancel). A running task needs its own cooperative stop or completion mechanism. Before terminating a real worker, verify both the queued requests and the active effect or checkpoint instead of inferring drain completion from the cancellation request.
+
 ## References
 
 - [POSIX `crontab` specification](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/crontab.html)
