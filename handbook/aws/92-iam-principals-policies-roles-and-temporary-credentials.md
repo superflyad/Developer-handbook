@@ -401,7 +401,7 @@ Delete abandoned roles and policies after proving dependencies are gone. Recreat
 
 ## 26. Practical model: trace a constrained role request
 
-This standard-library example models one deliberately narrow case: an assumed role in the resource account, using simple identity, boundary, session, SCP, and resource-deny statements. It supports only exact or suffix-wildcard action and resource patterns and `StringEquals` context.
+This standard-library example models one deliberately narrow case: an assumed role in the resource account, using simple identity, boundary, session, SCP, and resource-deny statements. It supports exact names or one trailing asterisk and scalar `StringEquals` values under canonical context keys. It folds action names for matching and preserves the case of S3 object paths. [IAM Action element](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_action.html) · [IAM condition operators](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition_operators.html).
 
 It is a teaching aid, not an IAM simulator. It intentionally rejects policy features it cannot model and cannot represent resource-policy grants, cross-account evaluation, `NotAction`, multivalued conditions, service-specific authorization, or every explicit-deny source.
 
@@ -411,7 +411,6 @@ Save as `test_iam_trace.py`:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from fnmatch import fnmatchcase
 import unittest
 
 
@@ -422,14 +421,27 @@ class Statement:
     resources: tuple[str, ...]
     string_equals: tuple[tuple[str, str], ...] = ()
 
-    def matches(self, action: str, resource: str, context: dict[str, str]) -> bool:
+    def __post_init__(self) -> None:
         if self.effect not in {"Allow", "Deny"}:
             raise ValueError("effect must be Allow or Deny")
-        if not any(fnmatchcase(action, pattern) for pattern in self.actions):
+        if not self.actions or not self.resources:
+            raise ValueError("a statement needs an action and a resource")
+        for pattern in (*self.actions, *self.resources):
+            if not pattern or any(character in pattern.removesuffix("*") for character in "*?[]"):
+                raise ValueError(f"unsupported simplified pattern: {pattern!r}")
+
+    def matches(self, action: str, resource: str, context: dict[str, str]) -> bool:
+        if not any(matches_pattern(action.lower(), pattern.lower()) for pattern in self.actions):
             return False
-        if not any(fnmatchcase(resource, pattern) for pattern in self.resources):
+        if not any(matches_pattern(resource, pattern) for pattern in self.resources):
             return False
         return all(context.get(key) == value for key, value in self.string_equals)
+
+
+def matches_pattern(value: str, pattern: str) -> bool:
+    if pattern.endswith("*"):
+        return value.startswith(pattern[:-1])
+    return value == pattern
 
 
 @dataclass(frozen=True)
@@ -480,6 +492,12 @@ def trace_request(
     context: dict[str, str],
     layers: tuple[PolicyLayer, ...],
 ) -> tuple[str, tuple[str, ...]]:
+    names = {layer.name for layer in layers}
+    if len(names) != len(layers):
+        raise ValueError("policy layer names must be unique")
+    if not any(layer.name == "identity" and layer.required_allow for layer in layers):
+        raise ValueError("the identity layer must require a matching allow")
+
     decisions = tuple(
         f"{layer.name}={layer.decision(action, resource, context)}"
         for layer in layers
@@ -531,7 +549,7 @@ RESOURCE_GUARD = PolicyLayer(
             "Deny",
             ("s3:*",),
             ("arn:aws:s3:::example-invoices/*",),
-            (("aws:SecureTransport", "false"),),
+            (("s3:ExistingObjectTag/classification", "restricted"),),
         ),
     ),
 )
@@ -542,11 +560,11 @@ class IamTraceTests(unittest.TestCase):
     def test_narrow_temporary_role_request_is_allowed(self) -> None:
         CredentialPlan("compute-role", 3600, False).validate()
         decision, trace = trace_request(
-            action="s3:GetObject",
+            action="S3:getobject",
             resource="arn:aws:s3:::example-invoices/ready/invoice-42.json",
             context={
                 "aws:PrincipalTag/workload": "invoice-worker",
-                "aws:SecureTransport": "true",
+                "s3:ExistingObjectTag/classification": "internal",
             },
             layers=LAYERS,
         )
@@ -558,7 +576,7 @@ class IamTraceTests(unittest.TestCase):
             resource="arn:aws:s3:::example-invoices/ready/invoice-42.json",
             context={
                 "aws:PrincipalTag/workload": "invoice-worker",
-                "aws:SecureTransport": "false",
+                "s3:ExistingObjectTag/classification": "restricted",
             },
             layers=LAYERS,
         )
@@ -580,6 +598,26 @@ class IamTraceTests(unittest.TestCase):
         )
         self.assertEqual("DENY", decision, trace)
 
+    def test_missing_principal_tag_cannot_grant_access(self) -> None:
+        decision, trace = trace_request(
+            "s3:GetObject",
+            "arn:aws:s3:::example-invoices/ready/invoice-42.json",
+            {},
+            LAYERS,
+        )
+        self.assertEqual("DENY", decision, trace)
+        self.assertIn("identity=NO_MATCH", trace)
+
+    def test_missing_identity_layer_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "identity layer"):
+            trace_request("s3:GetObject", "example", {}, (RESOURCE_GUARD,))
+
+    def test_unsupported_pattern_is_rejected(self) -> None:
+        for pattern in ("s3:Get?bject", "s3:Get[Oo]bject", "s3:*Object"):
+            with self.subTest(pattern=pattern):
+                with self.assertRaisesRegex(ValueError, "unsupported simplified pattern"):
+                    Statement("Allow", (pattern,), ("*",))
+
     def test_embedded_static_key_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "long-lived"):
             CredentialPlan("compute-role", 3600, True).validate()
@@ -594,6 +632,8 @@ Run it:
 ```bash
 python -m unittest -v test_iam_trace.py
 ```
+
+The example uses a resource-policy deny for an existing S3 object tagged `classification=restricted`. Predict how the trace changes if you remove the workload's principal tag. The matching identity allow disappears even when the resource deny has no match. [S3 object tagging and access policies](https://docs.aws.amazon.com/AmazonS3/latest/userguide/tagging-and-policies.html).
 
 Print the returned trace while experimenting. Then compare every assumption with AWS policy evaluation documentation before using a real policy. A production test should validate policies with IAM Access Analyzer and exercise allowed and denied requests in an isolated account using temporary credentials.
 

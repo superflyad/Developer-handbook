@@ -471,47 +471,68 @@ The backup manifest proves copied bytes match one captured source tree. It does 
 
 ## 22. Safe engine lab: replace the container
 
-On an approved disposable Docker-compatible engine, this Bash lab creates a uniquely named volume, writes one durable and one instance-local file, removes the container, and verifies only the volume data survives replacement:
+On an approved disposable Docker-compatible engine, this Bash lab asks the engine to allocate a fresh volume. It writes one file there and one to the container's writable layer, removes that container, and checks the replacement. Set `HANDBOOK_LAB_IMAGE` to an approved Alpine-compatible image already present on that engine.
 
 ```bash
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-suffix="$RANDOM-$$"
-volume="handbook-data-$suffix"
-first="handbook-storage-a-$suffix"
-second="handbook-storage-b-$suffix"
-image="alpine:3.21"
+image=${HANDBOOK_LAB_IMAGE:?set HANDBOOK_LAB_IMAGE to an approved local image}
+volume=''
+first=''
+second=''
 
 cleanup() {
-  docker rm --force "$first" "$second" >/dev/null 2>&1 || true
-  docker volume rm "$volume" >/dev/null 2>&1 || true
+  for container in "$first" "$second"; do
+    if [[ -n $container ]]; then
+      docker rm --force "$container" >/dev/null 2>&1 || true
+    fi
+  done
+  if [[ -n $volume ]]; then
+    docker volume rm "$volume" >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
 
-docker volume create "$volume" >/dev/null
-docker run --name "$first" \
-  --mount "type=volume,source=$volume,target=/data" \
-  "$image" sh -c \
-  'printf "durable\n" > /data/record && printf "ephemeral\n" > /instance'
-docker rm "$first" >/dev/null
+created_volume=$(docker volume create) || exit "$?"
+volume=$created_volume
+printf 'lab-volume=%s\n' "$volume"
 
-docker run --name "$second" \
+created_container=$(docker create --pull=never --network none --cap-drop ALL \
+  --mount "type=volume,source=$volume,target=/data,volume-nocopy" \
+  "$image" sh -c \
+  'printf "durable\n" > /data/record && printf "ephemeral\n" > /instance') || exit "$?"
+first=$created_container
+printf 'first-container=%s\n' "$first"
+docker start --attach "$first"
+test "$(docker wait "$first")" = 0
+docker rm "$first" >/dev/null
+first=''
+
+created_container=$(docker create --pull=never --network none --cap-drop ALL \
   --read-only \
-  --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m \
-  --mount "type=volume,source=$volume,target=/data" \
+  --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777 \
+  --mount "type=volume,source=$volume,target=/data,readonly,volume-nocopy" \
   "$image" sh -c '
+    set -eu
     test "$(cat /data/record)" = "durable"
     test ! -e /instance
     printf "temporary\n" > /tmp/probe
-  '
+    echo "verified volume data, fresh writable state, and tmpfs"
+  ') || exit "$?"
+second=$created_container
+printf 'second-container=%s\n' "$second"
+docker start --attach "$second"
+test "$(docker wait "$second")" = 0
 
 docker rm "$second" >/dev/null
+second=''
 docker volume rm "$volume" >/dev/null
+volume=''
 trap - EXIT
 ```
 
-The lab deletes its volume intentionally and permanently during cleanup. Use only the uniquely created disposable volume; never substitute an existing data volume.
+The engine supplies the resource identifiers used for cleanup. The script removes its two containers and then deletes the disposable volume it created. The second container mounts the volume read-only. The `volume-nocopy` flag keeps the test focused on the record explicitly written by the first container.
 
 ## 23. Diagnose missing or unwritable data
 
@@ -587,7 +608,7 @@ It prevents accidental data loss, orphaned volumes, permission workarounds, copy
 
 ## Practical Observation
 
-Run the filesystem model and then the disposable engine lab where available. Record which paths survive process restart, container replacement, volume removal, and host replacement. For durable data, produce a backup manifest, restore elsewhere, and validate it with the application, not only a checksum.
+Run the filesystem model and then the disposable engine lab. Record the two container IDs, the volume ID, and the replacement check. The record should survive removal of the first container. The instance-local file should be absent in the replacement, and its separate tmpfs should accept a write. The model's restore test checks bytes in an independent copy. A real database restore also needs the application's own validity check.
 
 ## Looking Ahead
 
@@ -597,6 +618,8 @@ Storage mounts connect containers to data; network paths connect them to clients
 
 - [Docker Engine storage overview](https://docs.docker.com/engine/storage/)
 - [Docker Engine volumes](https://docs.docker.com/engine/storage/volumes/)
+- [Docker CLI: Create a volume](https://docs.docker.com/reference/cli/docker/volume/create/)
+- [Docker CLI: Wait for container exit](https://docs.docker.com/reference/cli/docker/container/wait/)
 - [Docker Engine bind mounts](https://docs.docker.com/engine/storage/bind-mounts/)
 - [Docker Engine tmpfs mounts](https://docs.docker.com/engine/storage/tmpfs/)
 - [Docker Engine storage drivers](https://docs.docker.com/engine/storage/drivers/)
