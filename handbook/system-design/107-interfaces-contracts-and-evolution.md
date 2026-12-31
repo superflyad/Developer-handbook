@@ -308,6 +308,54 @@ Response enums are especially risky because a producer can add a value before ev
 
 Never reuse a removed field identifier for a new meaning. Historical messages, stored objects, delayed clients, and backup restoration can revive the old interpretation.
 
+### Practice: test additive responses with old consumer schemas
+
+A task service proposes adding an optional archived timestamp and a new `archived` status. Engineers need to determine whether deployed clients can accept these responses before rolling out either producer change. One client rejects unknown object properties. Another tolerates extra properties, but both validate status against a fixed list.
+
+In a disposable Python environment, install `jsonschema==4.26.0`. Predict which old contracts accept each response below. The new producer schema is defined separately, so testing it never changes the deployed consumer expectations.
+
+```python
+from jsonschema import Draft202012Validator
+
+
+status = {"enum": ["open", "closed"]}
+strict_schema = {
+    "type": "object",
+    "properties": {"task_id": {"type": "string"}, "status": status},
+    "required": ["task_id", "status"],
+    "additionalProperties": False,
+}
+open_schema = {**strict_schema, "additionalProperties": True}
+new_schema = {
+    **strict_schema,
+    "properties": {
+        **strict_schema["properties"],
+        "status": {"enum": ["open", "closed", "archived"]},
+        "archived_at": {"type": "string"},
+    },
+}
+for schema in (strict_schema, open_schema, new_schema):
+    Draft202012Validator.check_schema(schema)
+strict, open_fields, producer = map(
+    Draft202012Validator, (strict_schema, open_schema, new_schema)
+)
+
+original = {"task_id": "task-7", "status": "closed"}
+extra_field = {**original, "archived_at": "2026-12-31T00:00:00Z"}
+extra_status = {**original, "status": "archived"}
+
+for response in (original, extra_field, extra_status):
+    assert producer.is_valid(response)
+assert strict.is_valid(original) and open_fields.is_valid(original)
+assert not strict.is_valid(extra_field) and open_fields.is_valid(extra_field)
+assert not strict.is_valid(extra_status) and not open_fields.is_valid(extra_status)
+print("Opening the object accepts the new field; both old enums reject the new status.")
+```
+
+Adding an optional field works only for a consumer whose parser and application tolerate its presence. Permitting extra object keys leaves the old enum constraint in effect. Test actual client decode and behavior as well as a schema. For clients without a safe unknown-status behavior, coordinate the rollout so the old contract continues to receive a status it understands. Use negotiation or a separate version if the new meaning cannot be represented under the current contract.
+
+The [JSON Schema object reference](https://json-schema.org/understanding-json-schema/reference/object#additionalproperties) explains the open and closed object rules. [Google AIP-180](https://google.aip.dev/180) distinguishes wire and semantic compatibility and highlights risks when adding response enum values.
+
 ## 17. Version only when compatibility cannot carry the change
 
 Versioning creates parallel contracts and migration work; it does not solve evolution by itself. Prefer compatible additions and staged migrations within a version when semantics remain coherent.
