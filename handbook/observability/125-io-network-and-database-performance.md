@@ -329,6 +329,72 @@ Other excess-work patterns include selecting unused columns, scanning then filte
 
 Measure rows examined, returned, and consumed. A fast query returning 100 MB to use one row is still wasteful.
 
+### Practice: count database statements before batching a board view
+
+A board view reads all boards in its scope and fetches tasks for each board. The same view can read all those tasks in one query. Predict the statement count and verify that a board with no tasks still appears in the result.
+
+Use this Python 3 fixture with SQLite. The trace callback records the statements actually executed within each view. Seed data and setup run before tracing starts.
+
+```python
+from contextlib import closing
+import sqlite3
+
+
+def board_ids(db):
+    return [row[0] for row in db.execute("SELECT id FROM boards ORDER BY id")]
+
+
+def sequential(db):
+    result = {}
+    for board_id in board_ids(db):
+        rows = db.execute("SELECT title FROM tasks WHERE board = ? ORDER BY id", (board_id,))
+        result[board_id] = [title for (title,) in rows]
+    return result
+
+
+def batched(db):
+    result = {board_id: [] for board_id in board_ids(db)}
+    if result:
+        params = ", ".join("?" for _ in result)
+        sql = f"SELECT board, title FROM tasks WHERE board IN ({params}) ORDER BY board, id"
+        for board_id, title in db.execute(sql, tuple(result)):
+            result[board_id].append(title)
+    return result
+
+
+def observed(db, run):
+    selects = []
+
+    def count_select(sql):
+        if sql.lstrip().upper().startswith("SELECT "):
+            selects.append(sql)
+
+    db.set_trace_callback(count_select)
+    try:
+        return run(db), len(selects)
+    finally:
+        db.set_trace_callback(None)
+
+
+with closing(sqlite3.connect(":memory:")) as db:
+    db.executescript("""
+        CREATE TABLE boards (id INTEGER PRIMARY KEY);
+        CREATE TABLE tasks (id INTEGER PRIMARY KEY, board INTEGER, title TEXT);
+        INSERT INTO boards VALUES (1), (2), (3);
+        INSERT INTO tasks VALUES (1, 1, 'Draft'), (2, 1, 'Review'), (3, 2, 'Publish');
+    """)
+    first, count_first = observed(db, sequential)
+    second, count_second = observed(db, batched)
+
+assert first == second == {1: ["Draft", "Review"], 2: ["Publish"], 3: []}
+assert (count_first, count_second) == (4, 2)
+print("Sequential view: 4 SELECTs. Batched view: 2 SELECTs. Same result.")
+```
+
+One query obtains the parent boards in each case. The sequential version issues another query for each board. The batched version binds the known board identifiers to one query and initializes empty child lists before collecting results. In a real API, keep the tenant condition and authorization boundary explicit in each query. Bound the size of the parent page and translate it into a supported batch or chunk size.
+
+[Python's SQLite trace callback](https://docs.python.org/3/library/sqlite3.html#sqlite3.Connection.set_trace_callback) receives the SQL that runs on the connection. The fixture counts simple SELECT statements. It shows database statement fan-out in a local engine. To assess the value across a real network, measure round trips, rows, latency, and memory under the same workload. Trace text can include bound values, so use appropriate controls for production evidence.
+
 ## 18. Use batching with bounded tradeoffs
 
 Batching amortizes per-operation overhead, network round trips, commits, and compression. Larger batches also:
