@@ -357,6 +357,30 @@ In Bash on Linux or macOS, predict which records each pattern selects and what s
 
 The regular expression selects both cost lines because `.` matches the literal period or a digit. The exact fixed-string search selects only line 1. A search for `status=failed` returns 1. The last search prints the matching line from `records.txt` and reports a missing input on standard error. Its exit status is 2 with GNU `grep` and greater than 1 under the POSIX contract.
 
+### Practice: compare search case and empty-result behavior
+
+A filter that returns no records can succeed, and two search tools can select different rows with the same pattern. In an empty practice directory create `status.txt` with two lines, `READY r17` and `ready r18`.
+
+In Bash with GNU grep, inspect the selected line and capture the status of the unmatched pattern.
+
+```bash
+grep '^ready' status.txt
+missing=0
+grep '^finished' status.txt || missing=$?
+printf 'no-match exit %s\n' "$missing"
+```
+
+In PowerShell, count returned match objects and make read errors terminate the check.
+
+```powershell
+$normal = @(Select-String -LiteralPath status.txt -Pattern '^ready' -ErrorAction Stop)
+$sensitive = @(Select-String -LiteralPath status.txt -Pattern '^ready' -CaseSensitive -ErrorAction Stop)
+$empty = @(Select-String -LiteralPath status.txt -Pattern '^finished' -ErrorAction Stop)
+"counts $($normal.Count) $($sensitive.Count) $($empty.Count)"
+```
+
+The Bash run prints `ready r18` and `no-match exit 1`. The PowerShell counts are `2 1 0`. [GNU grep defines its no-match status](https://www.gnu.org/software/grep/manual/html_node/Exit-Status.html), and [Select-String documents case sensitivity](https://learn.microsoft.com/powershell/module/microsoft.powershell.utility/select-string#-casesensitive). Decide what an empty selection means for the workflow before handling a tool's completion result.
+
 ## References
 
 - [POSIX grep](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/grep.html)
