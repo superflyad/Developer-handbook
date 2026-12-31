@@ -31,6 +31,9 @@ jobs:
       - name: Run selected Bash exercises on Linux
         run: python3 scripts/check_bash_examples.py
 
+      - name: Exercise PostgreSQL isolation on a disposable container
+        run: python3 scripts/check_postgres_write_skew_case.py
+
   build-site:
     name: Build searchable website
     needs: validate
