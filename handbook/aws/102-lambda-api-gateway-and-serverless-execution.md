@@ -210,7 +210,9 @@ Without partial batch response, one SQS record failure makes the entire batch vi
 
 Catch exceptions per record and make each record's effect idempotent. If the handler throws outside that logic, Lambda treats the whole batch as failed. For FIFO queues, stop after the first failure and report that record plus later unprocessed records so ordering is preserved.
 
-The queue visibility timeout must exceed the function's maximum processing and deletion path with adequate retry margin. Lambda's configuration checks do not replace workload testing. Coordinate:
+Lambda validates that the SQS visibility timeout is at least the function timeout when you create or update the event source mapping. It does not recheck this when you increase the function timeout. AWS's operating recommendation is at least six times the function timeout, plus the configured batching window. FIFO supports a batching window only in provisioned mode. Change the queue timeout before increasing function runtime and verify redelivery and downstream capacity in a test. [AWS Lambda SQS configuration](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html) · [SQS event source parameters](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-parameters.html).
+
+Coordinate:
 
 - function timeout;
 - batch window;
@@ -387,6 +389,9 @@ class TriggerContract:
     visibility_timeout_seconds: int = 0
     partial_batch_response: bool = False
     access_policy_declared: bool = False
+    batching_window_seconds: int = 0
+    queue_type: str = "standard"
+    provisioned_pollers: bool = False
 
 
 @dataclass(frozen=True)
@@ -417,8 +422,15 @@ class ServerlessContract:
             if not trigger.access_policy_declared:
                 raise ValueError("API requires an explicit access policy")
         if trigger.kind == "sqs":
-            if trigger.visibility_timeout_seconds <= function.timeout_seconds + 10:
-                raise ValueError("SQS visibility must exceed function timeout plus margin")
+            window = trigger.batching_window_seconds
+            if trigger.queue_type not in {"standard", "fifo"} or not 0 <= window <= 300:
+                raise ValueError("SQS source needs a known queue type and a batching window from 0 to 300")
+            if trigger.queue_type == "fifo" and window and not trigger.provisioned_pollers:
+                raise ValueError("FIFO batching window requires provisioned pollers")
+            if trigger.visibility_timeout_seconds < function.timeout_seconds:
+                raise ValueError("SQS visibility must cover at least the function timeout")
+            if trigger.visibility_timeout_seconds < 6 * function.timeout_seconds + window:
+                raise ValueError("SQS visibility falls below the reviewed retry and batching budget")
             if not trigger.partial_batch_response:
                 raise ValueError("SQS batches require partial batch response")
 ```
@@ -482,8 +494,35 @@ class ServerlessContractTests(unittest.TestCase):
         function = FunctionContract(
             "event-source", 30, 5, 1, 5, 10, True, True, 14, True
         )
-        trigger = TriggerContract("sqs", visibility_timeout_seconds=90)
+        trigger = TriggerContract("sqs", visibility_timeout_seconds=180)
         with self.assertRaisesRegex(ValueError, "partial batch"):
+            ServerlessContract(function, trigger).validate()
+
+    def test_sqs_budget_includes_batching_window(self) -> None:
+        function = FunctionContract(
+            "event-source", 30, 5, 1, 5, 10, True, True, 14, True
+        )
+        short = TriggerContract(
+            "sqs", visibility_timeout_seconds=199, partial_batch_response=True,
+            batching_window_seconds=20,
+        )
+        with self.assertRaisesRegex(ValueError, "retry and batching budget"):
+            ServerlessContract(function, short).validate()
+        enough = TriggerContract(
+            "sqs", visibility_timeout_seconds=200, partial_batch_response=True,
+            batching_window_seconds=20,
+        )
+        ServerlessContract(function, enough).validate()
+
+    def test_fifo_batch_window_requires_provisioned_pollers(self) -> None:
+        function = FunctionContract(
+            "event-source", 30, 5, 1, 5, 10, True, True, 14, True
+        )
+        trigger = TriggerContract(
+            "sqs", visibility_timeout_seconds=200, partial_batch_response=True,
+            batching_window_seconds=20, queue_type="fifo",
+        )
+        with self.assertRaisesRegex(ValueError, "requires provisioned pollers"):
             ServerlessContract(function, trigger).validate()
 
 
