@@ -737,6 +737,64 @@ It prevents duplicate effects, retry storms, abandoned partial work, repeated ma
 
 Save the example as `test_recovery.py` in a disposable directory and run it. Inspect the SQLite row after the injected lost response and again after recovery. Then change the resumed label while reusing the key and confirm that fingerprint validation rejects the request before a second effect occurs.
 
+### Practice: publish only a validated report
+
+Take a reader's view of an interrupted export. The consumer needs the last validated report at a stable path after an attempt fails. This fixture uses one publisher and puts the candidate beside the live report. In Python 3.11 or later, observe what the reader can see after each attempt.
+
+```python
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+previous = "count=2\n"
+valid = "count=4\n"
+
+
+def publish(live, candidate_text, *, interrupt=False):
+    candidate = live.with_name("report.candidate")
+    try:
+        candidate.write_text(candidate_text, encoding="utf-8")
+        if interrupt:
+            raise InterruptedError("stop after staging")
+
+        staged = candidate.read_text(encoding="utf-8")
+        field, separator, value = staged.rstrip("\n").partition("=")
+        if field != "count" or separator != "=" or not value.isascii() or not value.isdecimal():
+            return "rejected"
+        if live.read_text(encoding="utf-8") == staged:
+            return "already current"
+
+        os.replace(candidate, live)
+        return "published"
+    finally:
+        candidate.unlink(missing_ok=True)
+
+
+with TemporaryDirectory() as directory:
+    live = Path(directory) / "report.txt"
+    live.write_text(previous, encoding="utf-8")
+
+    try:
+        publish(live, valid, interrupt=True)
+    except InterruptedError:
+        assert live.read_text(encoding="utf-8") == previous
+        print("interruption kept the prior report")
+    else:
+        raise AssertionError("expected the staged attempt to stop")
+
+    for proposed, expected_status, expected_live in (
+        ("count=\n", "rejected", previous),
+        (valid, "published", valid),
+        (valid, "already current", valid),
+    ):
+        status = publish(live, proposed)
+        visible = live.read_text(encoding="utf-8")
+        assert status == expected_status and visible == expected_live
+        print(status, visible.strip())
+```
+
+The [Python documentation for os.replace](https://docs.python.org/3.14/library/os.html#os.replace) describes destination replacement and its filesystem and permission constraints. The fixture reads the report after each attempt finishes. Its interrupted attempt raises a Python exception, so cleanup runs. A killed process can leave a candidate behind. For a real workflow, assign an owner to abandoned candidates and measure what readers can observe during publication with the [Engineering Patterns review](../appendices/engineering-patterns.md#using-the-patterns-together).
+
 ## Looking Ahead
 
 Idempotent operations and durable recovery still need one consistent way to build, check, package, and invoke the project. Chapter 75 creates task-runner and build interfaces that make those environments and commands repeatable locally and in CI.
