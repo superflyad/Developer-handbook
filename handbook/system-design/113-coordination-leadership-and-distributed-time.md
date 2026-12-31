@@ -101,6 +101,57 @@ The protected storage, API, device, or downstream service must compare the token
 
 Fencing may be an epoch in a row condition, generation number in object metadata, or term in a replicated protocol. If the resource cannot reject stale owners, the lease cannot guarantee exclusive effects after pause or partition.
 
+### Practice: reject a resumed worker at the checkpoint store
+
+Worker A was assigned generation 41. It stalls after recording a checkpoint. A new worker, B, receives generation 42. Compare the coordinator's grant with the point at which the protected database can reject A. Predict which writes the store accepts before B activates generation 42 and after the activation commits.
+
+Run this Python 3.12 or later lab with an in-memory SQLite database. The fixture supplies the generations that an external authority would issue.
+
+```python
+from contextlib import closing
+import sqlite3
+
+
+def activate_generation(db, generation):
+    return db.execute(
+        "UPDATE migration SET generation = ? WHERE shard = 'a' AND generation < ?",
+        (generation, generation),
+    ).rowcount
+
+
+def save_checkpoint(db, generation, cursor):
+    return db.execute(
+        """
+        UPDATE migration
+        SET cursor = ?
+        WHERE shard = 'a' AND generation = ? AND cursor < ?
+        """,
+        (cursor, generation, cursor),
+    ).rowcount
+
+
+with closing(sqlite3.connect(":memory:", autocommit=True)) as store:
+    store.execute(
+        "CREATE TABLE migration (shard TEXT PRIMARY KEY, generation INTEGER, cursor INTEGER)"
+    )
+    store.execute("INSERT INTO migration VALUES ('a', 41, 10)")
+
+    assert save_checkpoint(store, 41, 12) == 1
+    assert save_checkpoint(store, 42, 14) == 0
+    assert activate_generation(store, 42) == 1
+    assert activate_generation(store, 41) == 0
+    assert save_checkpoint(store, 41, 999) == 0
+
+    assert save_checkpoint(store, 42, 14) == 1
+    assert save_checkpoint(store, 42, 13) == 0
+    assert store.execute("SELECT generation, cursor FROM migration").fetchone() == (42, 14)
+    print("Generation 42 owns the checkpoint at cursor 14.")
+```
+
+Receiving a generation from the coordinator does not activate it in a separate database. After activation, the predicate in the database update rejects any resumed worker with generation 41, even if its proposed cursor is much higher. The cursor comparison also prevents a write in generation 42 from moving the checkpoint backward. A zero-row result should lead the worker to read or reconcile the current state before proceeding.
+
+Protect generation activation so only an authorized grant can advance it. Define handoff so the new owner activates the fence before performing protected work, and enforce the generation at every effect boundary that matters. This store cannot detect an expired lease before the new generation reaches it. The [Chubby paper's sequencers](https://research.google/pubs/the-chubby-lock-service-for-loosely-coupled-distributed-systems/) illustrate why downstream resources need evidence they can check independently of a client's belief.
+
 ## 8. Distributed locks need a complete failure contract
 
 A safe lock service must define:
