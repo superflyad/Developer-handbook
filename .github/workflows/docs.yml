@@ -20,6 +20,27 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      - name: Reproduce delivery and cross-chapter exercises
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d "$RUNNER_TEMP/handbook-v16-tools.XXXXXX")"
+          tf_url="https://releases.hashicorp.com/terraform/1.17.3"
+          archive="terraform_1.17.3_linux_amd64.zip"
+          curl --fail --silent --show-error --location "$tf_url/$archive" --output "$fixture/$archive"
+          curl --fail --silent --show-error --location "$tf_url/terraform_1.17.3_SHA256SUMS" --output "$fixture/SHA256SUMS"
+          (
+            cd "$fixture"
+            awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum --check --strict
+            unzip -q "$archive"
+          )
+          export PATH="$fixture:$PATH"
+          terraform version
+          docker buildx version
+          python3 -m venv "$fixture/python"
+          "$fixture/python/bin/python" -m pip install --disable-pip-version-check build==1.6.1
+          "$fixture/python/bin/python" scripts/check_v16_delivery_preview.py
+
       - name: Lint Markdown
         uses: DavidAnson/markdownlint-cli2-action@696eb3f2509270d7b882d2aa68347bc676e7af34 # v25
         with:
