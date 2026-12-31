@@ -69,6 +69,20 @@ git log -1 --oneline
 
 A reviewer should be able to read the expected behavior, reproduce it on that revision, and see which command verified the change. For an end-to-end practice repository, use [A Complete Git Change Lifecycle](handbook/git/36-a-complete-git-change-lifecycle.md).
 
+### Write the first-change brief
+
+Before editing an unfamiliar repository, write down the result you need to change and what would show the change is safe. Save the note in your working record or the draft review.
+
+| Record | Example |
+| --- | --- |
+| Behavior someone observed | A job with an explicit retry limit of zero retries anyway |
+| Expected contract | Zero disables retries. An omitted limit uses the default |
+| Baseline check | Reproduce zero with one fixture and check the omitted and positive-limit cases on the same revision |
+| Narrow change | Correct limit selection and add the zero-case regression test |
+| Finish condition | The zero-case check passes, the omitted and positive cases still pass, and the proposed diff covers the selected behavior |
+
+Name the observable outcome before deciding which module owns it. If reproducing the behavior reveals that existing callers depend on the current result, verify their contract and revisit the proposed scope. Keep test files and setup local until the reviewer can reproduce the claim. For a shared change, carry that baseline into [the review-ready handoff](handbook/git/34-pull-requests-review-and-merge-policy.md).
+
 ### Recover a Git change
 
 Start with [the working tree, index, and HEAD](handbook/git/25-the-working-tree-index-and-head.md) to locate the change. [Undoing Changes and Recovering Work](handbook/git/33-undoing-changes-and-recovering-work.md) helps you choose a recovery path based on where the change lives and whether others already depend on it. Verify the resulting diff and branch history before sharing the recovery.
