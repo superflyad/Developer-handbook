@@ -630,6 +630,55 @@ Convention also has a stopping condition: when contexts have genuinely different
 
 [Stable Interfaces](#stable-interfaces), [Separation of Concerns](#separation-of-concerns), and [Explicit State and Ownership](#explicit-state-and-ownership).
 
+### Practice: make an effective default observable
+
+A local preview server needs a default port and a way to override it. Record which source supplied the effective port. Also decide what an explicitly empty override should do. In Python 3.11 or later, exercise the resolver with synthetic settings. The fixture only resolves configuration values.
+
+```python
+import argparse
+
+
+def preview_port(arguments, environment):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", default=argparse.SUPPRESS)
+    options = vars(parser.parse_args(arguments))
+
+    if "port" in options:
+        value, source = options["port"], "command line"
+    elif "REPORT_PORT" in environment:
+        value, source = environment["REPORT_PORT"], "environment"
+    else:
+        value, source = "8080", "default"
+
+    if not (value.isascii() and value.isdecimal() and len(value) <= 5):
+        raise ValueError(f"invalid port from {source}")
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"invalid port from {source}")
+    return port, source
+
+
+cases = (
+    ([], {}, (8080, "default")),
+    ([], {"REPORT_PORT": "8081"}, (8081, "environment")),
+    (["--port", "8082"], {"REPORT_PORT": "8081"}, (8082, "command line")),
+)
+for arguments, environment, expected in cases:
+    resolved = preview_port(arguments, environment)
+    assert resolved == expected
+    print(resolved)
+
+try:
+    preview_port([], {"REPORT_PORT": ""})
+except ValueError as error:
+    assert str(error) == "invalid port from environment"
+    print(error)
+else:
+    raise AssertionError("expected an explicit empty override to fail")
+```
+
+[Python's `argparse` documentation](https://docs.python.org/3.14/library/argparse.html#default) describes suppressing the attribute when the flag is absent. That lets the application tell omission from an explicit value. The observed provenance makes it easier to explain why the same launcher starts differently in two environments. In a real application, record source labels for sensitive settings and follow the [configuration and secrets chapter](../automation/72-configuration-secrets-logging-and-observability.md) when deciding which values may be logged.
+
 ## Using the patterns together
 
 A useful review sequence is:
