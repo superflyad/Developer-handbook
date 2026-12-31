@@ -14,6 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 EXERCISES = (
     ("handbook/foundations/05-the-shell.md", "shell-command-lookup"),
     (
+        "handbook/operating-systems/41-space-allocation-caching-and-durability.md",
+        "sparse-file-allocation",
+    ),
+    (
         "handbook/terminal/20-permissions-in-daily-work.md",
         "unix-directory-permissions",
     ),
