@@ -193,6 +193,71 @@ cat greeting.txt
 
 The range comparison matches both commits with `=` and shows new commit IDs. Comparing the two tip snapshots shows the README as an addition from the new base. The greeting file keeps both lines. Use the range comparison to review the patch sequence, then run the behavior checks appropriate to the new base.
 
+### Practice: compare two review rounds after rebasing
+
+A reviewer asks what changed after your branch was rebased. Compare the old and new ranges, then make a small amendment on purpose to see how the comparison changes. Use Git 2.28+ and Python 3.11 or later in a disposable repository.
+
+```python
+import re
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+with TemporaryDirectory() as directory:
+    repo = Path(directory)
+    hooks = repo / "empty-hooks"
+    hooks.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Fixture Author",
+             "-c", "user.email=fixture@example.test", "-c", "commit.gpgSign=false",
+             "-c", f"core.hooksPath={hooks}", *args],
+            text=True, timeout=10,
+        ).strip()
+
+    def commit(path, text, subject):
+        (repo / path).write_text(text, encoding="utf-8")
+        git("add", "--", path)
+        git("commit", "--quiet", "-m", subject)
+
+    git("init", "--quiet", "-b", "main")
+    commit("scope.txt", "service\n", "Set scope")
+    base = git("rev-parse", "HEAD")
+    git("switch", "--quiet", "-c", "topic")
+    commit("limits.txt", "limit=0\n", "Record the intended limit")
+    note = (
+        "Record the candidate revision.\n"
+        "Verify the worker limit during rollout.\n"
+        "Keep the caller's observation with the handoff.\n"
+        "Check the last known good build before promotion.\n"
+    )
+    commit("review-note.txt", note, "Explain the check")
+    before = git("rev-parse", "HEAD")
+    git("switch", "--quiet", "main")
+    commit("other.txt", "unrelated\n", "Document the other service")
+    git("switch", "--quiet", "topic")
+    git("rebase", "--quiet", "main")
+    assert before != git("rev-parse", "HEAD")
+
+    def markers(*options):
+        comparison = git("range-diff", "--no-color", *options, f"{base}..{before}", "main..topic")
+        print(comparison)
+        return re.findall(r"(?m)^[ \t]*\d+:[ \t]+[0-9a-f]+[ \t]+([=!])[ \t]+\d+:", comparison)
+
+    assert markers() == ["=", "="]
+    (repo / "review-note.txt").write_text(
+        note.replace("worker limit", "worker attempt limit"), encoding="utf-8",
+    )
+    git("add", "--", "review-note.txt")
+    git("commit", "--quiet", "--amend", "--no-edit")
+    assert markers("--creation-factor=100") == ["=", "!"]
+    print("rebase matched both patches; amendment changed the second")
+```
+
+[Git range-diff compares successive versions of a patch series](https://git-scm.com/docs/git-range-diff). Read it as reviewer output. The fixture uses the two change markers to distinguish this comparison. The higher creation factor makes this fixture compare the amended patch as a pair. With default matching, Git can instead list an unmatched old and new patch. Inspect the compared hunks before deciding whether they represent the same work. Run the relevant checks on the new proposed revision even when the patch comparison is unchanged, because its base can supply different dependencies or behavior.
+
 ## Looking Ahead
 
 Rebase changes commit identity intentionally. Chapter 33 separates that from recovering a mistaken working-tree edit, staging decision, local commit, or published change.

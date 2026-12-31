@@ -111,6 +111,47 @@ Clock synchronization reduces error but does not produce perfect global order. F
 
 When timestamps come from a user device or external system, record source and confidence rather than presenting them as authoritative server time.
 
+### Practice: rebuild an incident window after late logs arrive
+
+An operator investigates task-update failures between 14:05 and 14:06 UTC. The incident timeline groups failures by source occurrence time. The evidence available at a given moment depends on when the collector observed each record. Model both questions with this Python 3.11 or later fixture. Predict which records enter the incident window before and after the delayed batch.
+
+```python
+from datetime import datetime
+
+records = [
+    ("a", "2026-11-01T14:05:01Z", "2026-11-01T14:05:02Z"),
+    ("b", "2026-11-01T14:05:59Z", "2026-11-01T14:06:12Z"),
+    ("c", "2026-11-01T14:06:00Z", "2026-11-01T14:06:01Z"),
+    ("d", None, "2026-11-01T14:05:18Z"),
+]
+start = datetime.fromisoformat("2026-11-01T14:05:00Z")
+end = datetime.fromisoformat("2026-11-01T14:06:00Z")
+
+
+def incident_snapshot(observed_through):
+    events_in_window = []
+    missing_occurrence_time = []
+    for event_id, source_time, collector_time in records:
+        if datetime.fromisoformat(collector_time) > observed_through:
+            continue
+        if source_time is None:
+            missing_occurrence_time.append(event_id)
+        elif start <= datetime.fromisoformat(source_time) < end:
+            events_in_window.append(event_id)
+    return events_in_window, missing_occurrence_time
+
+
+initial = incident_snapshot(datetime.fromisoformat("2026-11-01T14:06:00Z"))
+revised = incident_snapshot(datetime.fromisoformat("2026-11-01T14:06:15Z"))
+assert initial == (["a"], ["d"])
+assert revised == (["a", "b"], ["d"])
+print(f"known incident events initially: {initial[0]}, revised: {revised[0]}")
+```
+
+Record `b` belongs to the incident minute even though it reached the collector later. Record `c` falls at the start of the next minute and stays out. Keep record `d` visible as uncertainty because its observation time alone does not establish when it occurred. In a real backend, storage availability can lag collector observation as well. When handoff or review depends on completeness, record the query's time field, evidence cutoff, known collection gaps, and any revision after late arrivals.
+
+[OpenTelemetry's log data model](https://opentelemetry.io/docs/specs/otel/logs/data-model/) distinguishes `Timestamp` from `ObservedTimestamp`. It recommends using the observed time as a fallback when converting to a single-timestamp format and the source time is unavailable. Preserve the timestamp basis where the investigation depends on it. Subtracting the two times can include clock offset as well as collection delay.
+
 ## 6. Define severity as operational meaning
 
 Severity should be consistent enough that filtering has meaning:
@@ -193,6 +234,66 @@ Logs can centralize data from every service and often have broad readership. Exc
 Pseudonymization reduces direct exposure but does not make data anonymous. Stable hashed identifiers can still link a person's activity over time. Use a purpose-specific keyed transformation when stable lookup is necessary, rotate it deliberately, and restrict who can reverse or correlate.
 
 Apply access control, encryption, retention, deletion policy, and access auditing to the log platform itself. Debug exports and local copies need the same lifecycle.
+
+### Practice: inspect the event emitted on a failure path
+
+A worker's diagnostic exception can contain details useful only inside the service. The request completion event needs a stable error class, the server's correlation identity, the route template, and the duration. Define those fields at the logging boundary and verify what the handler actually emits on success and failure.
+
+Run this Python 3 fixture. Its captured exception detail is synthetic. The in-memory stream receives the same encoded event shape that a sink would receive.
+
+```python
+from io import StringIO
+import json
+import logging
+
+
+class DependencyTimeout(Exception):
+    pass
+
+
+def log_completion(logger, request_id, duration_ms, error=None):
+    event = {
+        "event_name": "task.update.completed",
+        "route": "/tasks/{task_id}",
+        "request_id": request_id,
+        "duration_ms": duration_ms,
+        "outcome": "ok" if error is None else "failed",
+    }
+    severity = logging.INFO
+    if error is not None:
+        severity = logging.ERROR
+        event["error_code"] = {
+            DependencyTimeout: "dependency_timeout",
+        }.get(type(error), "internal_failure")
+    logger.log(severity, "%s", json.dumps(event))
+
+
+stream = StringIO()
+handler = logging.StreamHandler(stream)
+logger = logging.getLogger("handbook.task-completion")
+logger.setLevel(logging.INFO)
+logger.propagate = False
+logger.addHandler(handler)
+try:
+    log_completion(logger, "request-41", 12)
+    log_completion(logger, "request-42", 220, DependencyTimeout("synthetic diagnostic detail"))
+finally:
+    logger.removeHandler(handler)
+    handler.close()
+
+encoded = stream.getvalue()
+success, failure = (json.loads(line) for line in encoded.splitlines())
+assert success["outcome"] == "ok" and "error_code" not in success
+assert failure["error_code"] == "dependency_timeout" and failure["outcome"] == "failed"
+assert failure["request_id"] == "request-42" and failure["duration_ms"] == 220
+assert "synthetic diagnostic detail" not in encoded
+assert set(failure) == set(success) | {"error_code"}
+print("Captured both events with the expected fields and no exception detail.")
+```
+
+The event has bounded purpose-specific fields in both cases. The timeout keeps enough diagnostic meaning to classify failures without serializing the exception or a request body. In a service, take routing metadata and correlation identifiers from their documented source, and exercise middleware, automatic exception capture, and exporters alongside the application formatter. Each of those paths can emit additional records at another boundary.
+
+[OWASP's logging guidance](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude) describes fields that require special care in logs. Chapter 122 covers correlating a bounded completion event with trace evidence.
 
 ## 11. Prevent log injection
 
@@ -588,6 +689,51 @@ It reduces duplicate errors, unqueryable prose, excessive ingestion, leaked data
 ## Practical Observation
 
 Take one common error query and list the fields it extracts from message text. Promote stable concepts into typed schema fields, define their sensitivity and cardinality, then test that one failed request can be reconstructed without reading a body or secret.
+
+### Practice: verify context after two requests interleave
+
+Structured logs can carry the wrong request identifier when one request overwrites state used by another. This Python 3.11+ fixture interleaves two requests and varies where the identifier lives. Event barriers control the order.
+
+```python
+import asyncio
+from contextvars import ContextVar
+
+request_id = ContextVar("request_id")
+
+
+async def run(use_task_context):
+    a_started = asyncio.Event()
+    b_started = asyncio.Event()
+    shared = None
+    completion = {}
+
+    async def request(own_id, started, peer_started):
+        nonlocal shared
+        shared = own_id
+        token = request_id.set(own_id)
+        try:
+            started.set()
+            await peer_started.wait()
+            completion[own_id] = request_id.get() if use_task_context else shared
+        finally:
+            request_id.reset(token)
+
+    first = asyncio.create_task(request("r17", a_started, b_started))
+    await a_started.wait()
+    second = asyncio.create_task(request("r18", b_started, a_started))
+    await asyncio.gather(first, second)
+    return tuple(completion[name] for name in ("r17", "r18"))
+
+
+shared_result = asyncio.run(run(False))
+scoped_result = asyncio.run(run(True))
+assert shared_result == ("r18", "r18")
+assert scoped_result == ("r17", "r18")
+print("shared field", shared_result)
+print("task context", scoped_result)
+```
+
+[Python documents context variable support in asyncio](https://docs.python.org/3.14/library/contextvars.html#asyncio-support). Both variants can emit well-formed string fields, so a schema check can pass in either case. Add a fixture that asserts start and completion events carry the right identifier under overlap. When the work crosses a process or a network boundary, use the [causal context chapter](122-traces-profiles-and-causal-context.md) to decide what context must travel with it.
 
 ## Looking Ahead
 

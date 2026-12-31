@@ -87,7 +87,7 @@ Internet JSON is encoded as UTF-8. Standard JSON does not allow comments or trai
 
 Objects are semantically unordered. Do not use member order to encode priority. Use an array when sequence matters.
 
-JSON numbers have interoperability limits. Many consumers use IEEE 754 binary64 values, which cannot exactly represent every large integer. Represent an identifier as a string, not a number, and define range and precision for actual quantities. Monetary values need an agreed unit and representation, such as integer minor units or a constrained decimal string.
+JSON numbers have interoperability limits. Many consumers use IEEE 754 binary64 values. They can agree on the exact value of every integer from `-9007199254740991` through `9007199254740991`. Beyond that range, some integers cannot survive a round trip. Use strings for identifiers and define a range and precision for quantities. For money, specify the unit, representation, and permitted range together.
 
 ## 5. One JSON value and JSON sequences differ
 
@@ -337,7 +337,91 @@ It prevents delimiter corruption, encoding incidents, parser disagreement, incom
 
 ## Practical Observation
 
-Create a disposable fixture set containing a line with an embedded newline, a filename with spaces and wildcard characters, CSV with a quoted comma and multiline field, and JSON with duplicate keys and an oversized integer. Run the parsers you intend to use, record disagreements, then write the explicit policy that removes each ambiguity. Delete the fixtures afterward.
+Define a small JSON contract for a service configuration with exactly one field, `port`, containing an integer from 1 through 65535. Run this Python exercise to see where each fixture is accepted or rejected.
+
+```python
+import json
+
+
+def unique_object(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("duplicate object member")
+        result[name] = value
+    return result
+
+
+def reject_constant(token):
+    raise ValueError(f"non-JSON number literal: {token}")
+
+
+def read_port(text):
+    document = json.loads(
+        text, object_pairs_hook=unique_object, parse_constant=reject_constant
+    )
+    if not isinstance(document, dict) or document.keys() != {"port"}:
+        raise ValueError("expected an object containing only the port field")
+    port = document["port"]
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("port must be an integer from 1 through 65535")
+    return port
+
+
+examples = {
+    "valid": '{"port":443}',
+    "wrong range": '{"port":65536}',
+    "wrong type": '{"port":true}',
+    "duplicate": '{"port":443,"port":8443}',
+    "non-JSON literal": '{"port":NaN}',
+}
+for label, text in examples.items():
+    try:
+        print(label, read_port(text))
+    except ValueError as error:
+        print(label, error)
+```
+
+The first fixture returns 443. The range and Boolean fixtures parse successfully and then fail the field contract. The exact type check matters because Python treats `bool` as a subclass of `int`. The duplicate and non-JSON number fixtures fail during parsing. Try those last two with plain `json.loads` and compare its default result with the policy you recorded. For real input, apply the size and schema controls from this chapter around the parser.
+
+### Practice: check field presence across a partial update
+
+A retry configuration endpoint accepts an object-shaped JSON Merge Patch. Its settings have one optional integer override. A teammate proposes treating every falsy value as an omitted override. Verify the three operations before changing the request handler.
+
+```python
+import json
+
+
+def merge_retry_override(current, payload):
+    patch = json.loads(payload)
+    if type(patch) is not dict or patch.keys() - {"retry_limit"}:
+        raise ValueError("expected an object with an optional retry_limit member")
+
+    result = current.copy()
+    if "retry_limit" in patch:
+        value = patch["retry_limit"]
+        if value is None:
+            result.pop("retry_limit", None)
+        elif type(value) is int and value >= 0:
+            result["retry_limit"] = value
+        else:
+            raise ValueError("retry_limit must be a nonnegative integer or null")
+    return result
+
+
+original = {"retry_limit": 2}
+for payload, expected in (
+    ("{}", {"retry_limit": 2}),
+    ('{"retry_limit": null}', {}),
+    ('{"retry_limit": 0}', {"retry_limit": 0}),
+):
+    result = merge_retry_override(original, payload)
+    assert result == expected
+    print(payload, result)
+assert original == {"retry_limit": 2}
+```
+
+[JSON Merge Patch specifies removal with null and preserves members absent from an object patch](https://www.rfc-editor.org/rfc/rfc7396.html#section-2). The fixture exercises one member after constraining the input for this endpoint. A service that implements unrestricted JSON Merge Patch also needs the standard's rules for nested objects, arrays, and non-object values. Follow [interface compatibility](../system-design/107-interfaces-contracts-and-evolution.md) to record which update media type and presence semantics each client may use.
 
 ## Looking Ahead
 
@@ -351,3 +435,4 @@ Structured data often marks the boundary where shell stops being the clearest to
 - [RFC 4180: Common Format and MIME Type for CSV Files](https://www.rfc-editor.org/rfc/rfc4180)
 - [YAML 1.2.2 Specification](https://yaml.org/spec/1.2.2/)
 - [JSON Schema Draft 2020-12](https://json-schema.org/draft/2020-12)
+- [Python: `json` standard compliance and decoder options](https://docs.python.org/3/library/json.html#standard-compliance-and-interoperability)
