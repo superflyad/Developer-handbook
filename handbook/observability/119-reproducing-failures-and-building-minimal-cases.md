@@ -271,6 +271,8 @@ def classify(lines):
         legacy = sum(int(line.split(",", 1)[1]) for line in lines[1:])
     except ValueError:
         return "amount_parse_failure"
+    except IndexError:
+        return "different_failure"
     return "passed" if legacy == expected else "different_failure"
 
 
@@ -292,10 +294,12 @@ assert reduced == ["item,amount", '"Clips, large",3']
 assert classify(reduced[1:]) == "invalid_input"
 assert classify(reduced[:1]) == "passed"
 assert classify(["item,amount", "Clips,invalid"]) == "invalid_input"
+multiline = ["item,amount\n", '"Clips\n', 'large",3\n']
+assert classify(multiline) == "different_failure"
 print(reduced)
 ```
 
-The reduced input retains the header because the fixture must still be a valid report. It retains the quoted field because that is what causes the legacy amount parser to fail. A malformed input can also break an importer, so classification must establish validity and compare the specific signature before accepting a reduction.
+The reduced input retains the header because the fixture must still be a valid report. It retains the quoted field because that is what causes the legacy amount parser to fail. The multiline example is valid CSV and hits a separate failure: its first physical data line has no comma, so the legacy split yields no amount field. Check validity and the precise failure signature before accepting a reduction.
 
 The result is minimal under the fixture's single-line removal rule. It makes no claim about smaller field-level changes or groups of lines that could be removed together. Zeller and Hildebrandt's [delta debugging paper](https://www.cs.purdue.edu/homes/xyzhang/fall07/Papers/delta-debugging.pdf) develops systematic reductions with distinct pass, fail, and unresolved outcomes.
 
