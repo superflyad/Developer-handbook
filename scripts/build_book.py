@@ -21,6 +21,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 SUMMARY = ROOT / "SUMMARY.md"
 CSS = ROOT / "styles" / "handbook.css"
+HTML_GUIDE_LINK = ROOT / "publication" / "reader-guide-link.html"
 TITLE = "The Developer Handbook"
 AUTHOR = "Developer Handbook contributors"
 PROJECT_URL = "https://github.com/superflyad/Developer-handbook"
@@ -249,13 +250,17 @@ def run_pandoc(source: Path, output: Path, output_format: str) -> None:
         "--from=markdown",
         "--standalone",
         "--toc",
-        "--toc-depth=2",
+        "--toc-depth=1" if output_format == "html" else "--toc-depth=2",
         "--wrap=none",
         f"--resource-path={ROOT}",
         f"--output={output}",
     ]
     if output_format == "html":
-        command.extend(("--embed-resources", f"--css={CSS}"))
+        command.extend((
+            "--embed-resources",
+            f"--css={CSS}",
+            f"--include-before-body={HTML_GUIDE_LINK}",
+        ))
     elif output_format == "epub":
         command.append(f"--css={CSS}")
     subprocess.run(command, cwd=ROOT, check=True)

@@ -31,6 +31,21 @@ a {
   color: #005ea8;
 }
 
+.book-guide-link {
+  position: absolute;
+  top: 0.75rem;
+  left: 0.75rem;
+  padding: 0.65rem 0.85rem;
+  background: #fff;
+  transform: translateY(calc(-100% - 0.75rem));
+}
+
+.book-guide-link:focus {
+  transform: none;
+  outline: 2px solid currentColor;
+  z-index: 1;
+}
+
 code,
 pre {
   font-family: "Noto Sans Mono", Consolas, monospace;
@@ -86,6 +101,10 @@ th {
 }
 
 @media print {
+  .book-guide-link {
+    display: none;
+  }
+
   body {
     max-width: none;
     padding: 0;
