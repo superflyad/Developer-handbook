@@ -425,11 +425,12 @@ TASKS = {
 
 
 def run_task(name: str, tasks: dict[str, Task] = TASKS) -> None:
-    completed: set[str] = set()
+    visited: set[str] = set()
     visiting: list[str] = []
+    order: list[str] = []
 
     def visit(current: str) -> None:
-        if current in completed:
+        if current in visited:
             return
         if current in visiting:
             cycle = " -> ".join((*visiting, current))
@@ -443,12 +444,13 @@ def run_task(name: str, tasks: dict[str, Task] = TASKS) -> None:
         for dependency in task.dependencies:
             visit(dependency)
         visiting.pop()
-
-        print(f"==> {current}")
-        task.action()
-        completed.add(current)
+        visited.add(current)
+        order.append(current)
 
     visit(name)
+    for current in order:
+        print(f"==> {current}")
+        tasks[current].action()
 
 
 class TaskTests(unittest.TestCase):
@@ -485,11 +487,22 @@ class TaskTests(unittest.TestCase):
     def test_cycle_is_rejected_before_actions_run(self) -> None:
         actions: list[str] = []
         tasks = {
-            "a": Task("a", ("b",), lambda: actions.append("a")),
+            "a": Task("a", ("ready", "b"), lambda: actions.append("a")),
             "b": Task("b", ("a",), lambda: actions.append("b")),
+            "ready": Task("ready", (), lambda: actions.append("ready")),
         }
         with self.assertRaisesRegex(RuntimeError, "a -> b -> a"):
             run_task("a", tasks)
+        self.assertEqual(actions, [])
+
+    def test_missing_dependency_is_rejected_before_actions_run(self) -> None:
+        actions: list[str] = []
+        tasks = {
+            "verify": Task("verify", ("ready", "missing"), lambda: actions.append("verify")),
+            "ready": Task("ready", (), lambda: actions.append("ready")),
+        }
+        with self.assertRaisesRegex(RuntimeError, "unknown task: missing"):
+            run_task("verify", tasks)
         self.assertEqual(actions, [])
 
 
@@ -529,7 +542,7 @@ python tasks.py verify
 Remove-Item Env:SOURCE_DATE_EPOCH
 ```
 
-`verify` runs `check-syntax` only once even though both `verify` and `build` depend on it. The second `build` leaves an identical manifest untouched. The task script refuses to clean anything except its exact `build` child directory.
+`verify` runs `check-syntax` only once even though both `verify` and `build` depend on it. The runner checks the selected dependency graph and builds its complete execution order before invoking any action. The tests put an otherwise runnable dependency before a cycle or a missing task to exercise this boundary. The second build leaves an identical manifest untouched. The clean task targets only the script's own `build` directory.
 
 This educational runner is not a replacement for a mature build system. It demonstrates the contracts to preserve when the project adopts one: named intent, explicit dependencies, deterministic inputs, truthful output, and bounded effects.
 

@@ -176,6 +176,47 @@ Use bounded application pools, acquisition timeouts, idle eviction, connection l
 
 RDS Proxy can pool and multiplex compatible workloads, absorb some connection churn, and help clients through topology changes. It does not make transactions stateless, remove database limits, or repair slow SQL. Session state and some operations can pin a client to a backend connection.
 
+### Practice: keep both release generations inside the writer's connection budget
+
+The writer allows 120 sessions in this fixture. Keep eight for engine reservations and twelve for incident or administrative work, leaving 100 for the application workload. An API replica can hold eight database connections. Compare steady traffic with a rollout that overlaps six old and six new replicas while a migration uses eight connections.
+
+```python
+from dataclasses import dataclass
+import unittest
+
+
+@dataclass(frozen=True)
+class Pool:
+    processes: int
+    connections_per_process: int
+
+
+def remaining_capacity(application_limit: int, pools: tuple[Pool, ...]) -> int:
+    if application_limit < 0:
+        raise ValueError("application capacity must be nonnegative")
+    if any(pool.processes < 0 or pool.connections_per_process < 0 for pool in pools):
+        raise ValueError("pool counts must be nonnegative")
+    return application_limit - sum(
+        pool.processes * pool.connections_per_process for pool in pools
+    )
+
+
+class WriterBudgetTests(unittest.TestCase):
+    def test_overlap_and_migration_can_exhaust_a_healthy_steady_state(self):
+        api = Pool(processes=6, connections_per_process=8)
+        migration = Pool(processes=1, connections_per_process=8)
+        self.assertEqual(remaining_capacity(100, (api, migration)), 44)
+        self.assertEqual(remaining_capacity(100, (api, api, migration)), -4)
+
+    def test_capping_the_second_generation_leaves_capacity(self):
+        old = Pool(processes=6, connections_per_process=8)
+        new = Pool(processes=5, connections_per_process=8)
+        migration = Pool(processes=1, connections_per_process=8)
+        self.assertEqual(remaining_capacity(100, (old, new, migration)), 4)
+```
+
+Save as `test_writer_budget.py` and run `python -m unittest -v test_writer_budget.py`. Count each process that owns a pool, including rollout overlap and jobs. Compare the estimate with the safe capacity of the writer that could be promoted. For RDS Proxy, inspect the target's observed `MaxDatabaseConnectionsAllowed` and connection borrow latency. The proxy reserves some internal connections, so the observed limit can be below the configured percentage of the database limit. Test session pinning and reconnect bursts separately. [PostgreSQL connection settings](https://www.postgresql.org/docs/current/runtime-config-connection.html) · [RDS Proxy connection settings](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-proxy-connections.html).
+
 ## 13. Transactions need uncertainty-aware retries
 
 A connection failure near `COMMIT` can leave the client unsure whether the transaction committed. Blindly rerunning a charge, message, or inventory decrement can duplicate business effects.
@@ -342,7 +383,7 @@ For each, capture maximum errors, recovery time, data-loss bound, business valid
 
 ## 24. Encode the database operating contract
 
-This standard-library lab validates a production relational service contract. It models policy rather than calling AWS.
+This local model checks two kinds of recovery evidence against separate objectives. A failover drill records the time to resume validated application traffic and the recovered commit interval on the promoted service. A point-in-time restore drill records the same observations after restoring and validating a separate database. A resource reporting `available` is an intermediate observation. [Amazon RDS point-in-time recovery](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PIT.html).
 
 ```python
 from __future__ import annotations
@@ -351,13 +392,34 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class RecoveryDrill:
+    rto_seconds: int
+    rpo_seconds: int
+    verified_service_seconds: int
+    lost_commit_window_seconds: int
+    business_checks_passed: bool
+
+    def validate(self, name: str) -> None:
+        if self.rto_seconds <= 0 or self.rpo_seconds < 0:
+            raise ValueError(f"{name} needs valid recovery objectives")
+        if min(self.verified_service_seconds, self.lost_commit_window_seconds) < 0:
+            raise ValueError(f"{name} needs nonnegative measured intervals")
+        if not self.business_checks_passed:
+            raise ValueError(f"{name} has no verified application recovery")
+        if self.verified_service_seconds > self.rto_seconds:
+            raise ValueError(f"{name} exceeded its recovery time objective")
+        if self.lost_commit_window_seconds > self.rpo_seconds:
+            raise ValueError(f"{name} exceeded its recovery point objective")
+
+
+@dataclass(frozen=True)
 class RelationalContract:
     engine_family: str
     topology: str
     availability_zones: int
     backup_retention_days: int
-    restore_tested: bool
-    failover_tested: bool
+    restore: RecoveryDrill | None
+    failover: RecoveryDrill | None
     tls_required: bool
     encrypted: bool
     private_network: bool
@@ -377,8 +439,10 @@ class RelationalContract:
             raise ValueError("production database must span at least two AZs")
         if not 7 <= self.backup_retention_days <= 35:
             raise ValueError("backup retention is outside the reviewed recovery window")
-        if not self.restore_tested or not self.failover_tested:
-            raise ValueError("restore and failover must both be tested")
+        if self.restore is None or self.failover is None:
+            raise ValueError("restore and failover need separate measured evidence")
+        self.restore.validate("restore")
+        self.failover.validate("failover")
         if not self.tls_required or not self.encrypted or not self.private_network:
             raise ValueError("transport, storage, and network controls are required")
         if self.max_connections <= 0 or self.reserved_connections < 1:
@@ -397,9 +461,10 @@ class RelationalContract:
 Tests cover recovery, connection, replica, and migration boundaries:
 
 ```python
+from dataclasses import replace
 import unittest
 
-from relational_contract import RelationalContract
+from relational_contract import RecoveryDrill, RelationalContract
 
 
 def valid_contract() -> RelationalContract:
@@ -408,8 +473,8 @@ def valid_contract() -> RelationalContract:
         topology="aurora",
         availability_zones=3,
         backup_retention_days=14,
-        restore_tested=True,
-        failover_tested=True,
+        restore=RecoveryDrill(1800, 300, 940, 180, True),
+        failover=RecoveryDrill(90, 0, 45, 0, True),
         tls_required=True,
         encrypted=True,
         private_network=True,
@@ -442,9 +507,26 @@ class RelationalContractTests(unittest.TestCase):
 
     def test_unrehearsed_restore_is_rejected(self) -> None:
         contract = valid_contract()
-        broken = RelationalContract(**{**contract.__dict__, "restore_tested": False})
         with self.assertRaisesRegex(ValueError, "restore and failover"):
-            broken.validate()
+            replace(contract, restore=None).validate()
+
+    def test_resource_readiness_does_not_finish_recovery(self) -> None:
+        contract = valid_contract()
+        observation = RecoveryDrill(1800, 300, 940, 180, False)
+        with self.assertRaisesRegex(ValueError, "no verified application recovery"):
+            replace(contract, restore=observation).validate()
+
+    def test_fast_restore_can_miss_the_recovery_point_objective(self) -> None:
+        contract = valid_contract()
+        observation = RecoveryDrill(1800, 300, 120, 360, True)
+        with self.assertRaisesRegex(ValueError, "restore exceeded its recovery point objective"):
+            replace(contract, restore=observation).validate()
+
+    def test_failover_is_checked_against_its_own_time_objective(self) -> None:
+        contract = valid_contract()
+        observation = RecoveryDrill(90, 0, 110, 0, True)
+        with self.assertRaisesRegex(ValueError, "failover exceeded its recovery time objective"):
+            replace(contract, failover=observation).validate()
 
     def test_strong_read_assumption_on_replica_is_rejected(self) -> None:
         contract = valid_contract()
@@ -472,6 +554,8 @@ Save the blocks as `relational_contract.py` and `test_relational_contract.py`, t
 ```bash
 python -m unittest -v test_relational_contract.py
 ```
+
+During a drill, mark when the failure test begins and stop the recovery clock when the application can serve its critical workflow and pass the data checks. Measure the lost commit window against a continuous interval of known writes through the last confirmed recovered commit. One recent row cannot prove earlier writes are present. Keep the chosen recovery timestamp and evidence for the validated writes. The numeric results in this example are synthetic.
 
 A production verifier should inspect authorized read-only inventory for engine version, topology, zones, endpoints, storage, encryption, subnet and security groups, parameters, backups, maintenance, certificates, logs, metrics, proxy, and replicas. It must not reboot, fail over, restore, modify, or delete a database during validation.
 

@@ -180,7 +180,7 @@ Do not invent a predictable temporary filename such as `/tmp/report.tmp`. Anothe
 For an output replacement, create the temporary file in the destination directory when possible. A final rename on the same filesystem can avoid exposing a partially written output.
 
 ```bash
-temp_file=$(mktemp "${output_dir}/.normalize.XXXXXX") || {
+temp_file=$(mktemp -- "${output_dir}/.normalize.XXXXXX") || {
     printf 'cannot create temporary file\n' >&2
     exit 73
 }
@@ -216,7 +216,7 @@ Do not put complex recovery inside asynchronous signal traps. Record intent, sto
 
 ## 11. A complete bounded example
 
-This Bash program uppercases one text file into an atomically replaced output on the same filesystem. It makes its narrow portability assumptions visible:
+This Bash program uses GNU Coreutils to uppercase one text file and replace the exact output pathname with a same-filesystem rename. Run it in a directory you control:
 
 ```bash
 #!/usr/bin/env bash
@@ -255,7 +255,7 @@ if [[ ! -d $output_dir ]]; then
     exit 73
 fi
 
-temp_file=$(mktemp "${output_dir}/.normalize.XXXXXX") || {
+temp_file=$(mktemp -- "${output_dir}/.normalize.XXXXXX") || {
     printf 'cannot create temporary file in: %s\n' "$output_dir" >&2
     exit 73
 }
@@ -266,7 +266,7 @@ if ! LC_ALL=C tr '[:lower:]' '[:upper:]' \
     exit 74
 fi
 
-if ! mv -- "$temp_file" "$output_file"; then
+if ! mv -fT -- "$temp_file" "$output_file"; then
     printf 'cannot replace output: %s\n' "$output_file" >&2
     exit 74
 fi
@@ -275,7 +275,7 @@ temp_file=''
 printf '%s\n' "$output_file"
 ```
 
-The program requires Bash plus utilities supporting the options shown. It does not preserve source permissions or metadata, refuse an existing output, detect symlink races in a hostile writable directory, or promise Unicode case conversion. Those are contract decisions, not details to hide.
+GNU `mv -T` treats the output operand as the destination pathname even if it names a directory. The rename fails in that case and the exit trap removes the temporary file. With plain `mv`, that same path can be treated as a container and the move can succeed inside it. `-f` makes replacement of an existing output file noninteractive. The replacement has the temporary file's permissions and the transformation uses the C locale.
 
 For high-consequence files, use a language and platform API that can open paths with stronger race protections, apply and verify metadata, synchronize durable data where required, and report richer failures.
 
@@ -366,7 +366,25 @@ It prevents environment-only successes, corrupted outputs, leaked temporary file
 
 ## Practical Observation
 
-Create a disposable directory and save the bounded example there using an editor. Run `bash -n` first, then test it with an input named `source * file.txt`, redirected standard output and error, a missing input, and a missing output directory. Record exit status and temporary files after each run, then delete the disposable directory.
+Create a disposable directory and save the bounded example as `normalize.sh`. Run `bash -n normalize.sh` first. Make a text file named `source [1].txt` and try the following cases.
+
+| Output argument and setup | Expected outcome |
+| --- | --- |
+| Existing writable file named `result.txt` | Exit 0, uppercase content at the exact path, and the path printed on stdout. |
+| Missing input file | Exit 66 and no output path on stdout. Any previous `result.txt` remains. |
+| Output inside a missing parent directory | Exit 73 and an error on stderr. |
+| An existing directory named `output-dir` passed as the output | Exit 74 and an error on stderr. Inspect the directory and its parent for leftover temporary files. |
+| File path `-out/result.txt` after `mkdir -- -out` | Exit 0 and one completed file at the requested path. The option terminators preserve the leading dash in the path. |
+
+Capture the streams and status separately. For example:
+
+```bash
+bash normalize.sh 'source [1].txt' result.txt >stdout.txt 2>stderr.txt
+status=$?
+printf 'exit status: %s\n' "$status"
+```
+
+Confirm that each failure leaves no unexpected output and that no `.normalize.*` file remains.
 
 ## Looking Ahead
 
@@ -375,6 +393,8 @@ A reliable invocation boundary is necessary but not sufficient. Chapter 66 exami
 ## References
 
 - [GNU Bash Reference Manual](https://www.gnu.org/software/bash/manual/bash.html)
+- [GNU Coreutils `mv(1)` manual](https://man7.org/linux/man-pages/man1/mv.1.html)
+- [GNU Coreutils `mktemp(1)` manual](https://man7.org/linux/man-pages/man1/mktemp.1.html)
 - [POSIX Shell Command Language](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html)
 - [Microsoft PowerShell automatic variables](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_automatic_variables)
 - [Microsoft PowerShell invocation documentation](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_pwsh)
