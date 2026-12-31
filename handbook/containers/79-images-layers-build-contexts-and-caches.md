@@ -38,7 +38,7 @@ An OCI descriptor names content with fields including:
 
 A consumer should retrieve the blob, verify its size and digest, and interpret it according to the expected media type. The digest is calculated over the exact stored bytes.
 
-If one byte changes, the digest changes. Every parent document that embeds the old descriptor must also change to reference the new object. Content addressing therefore makes mutation visible and allows identical blobs to be shared.
+When replacing a blob, recompute its descriptor and update each parent document that points to it. Content addressing makes changed bytes detectable during verification and allows identical blobs to be shared.
 
 A digest proves identity and integrity relative to bytes. It does not prove who created them, whether they are safe, or whether a named repository is authorized to publish them.
 
@@ -285,11 +285,12 @@ Chapter 81 develops registry references, provenance, and verification policy.
 
 ## 18. Complete example: construct and inspect an OCI layout
 
-This standard-library lab creates a disposable OCI image layout with two uncompressed layers. The second layer replaces one file and whites out another. The inspector verifies every descriptor before reading it and never extracts archive paths to disk:
+This standard-library lab creates a disposable OCI image layout with an uncompressed base layer and a gzip-compressed update. The update replaces one file and whites out another. The inspector checks the stored blob's descriptor before interpreting the bytes, then checks the uncompressed layer identity before reading archive members.
 
 ```python
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
@@ -305,6 +306,8 @@ OCI_INDEX = "application/vnd.oci.image.index.v1+json"
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 OCI_CONFIG = "application/vnd.oci.image.config.v1+json"
 OCI_LAYER = "application/vnd.oci.image.layer.v1.tar"
+OCI_GZIP_LAYER = "application/vnd.oci.image.layer.v1.tar+gzip"
+MAX_TAR_BYTES = 64 * 1024
 
 
 def json_bytes(document: Mapping[str, Any]) -> bytes:
@@ -315,10 +318,14 @@ def json_bytes(document: Mapping[str, Any]) -> bytes:
     ).encode("utf-8")
 
 
+def sha256_digest(content: bytes) -> str:
+    return f"sha256:{hashlib.sha256(content).hexdigest()}"
+
+
 def descriptor(content: bytes, media_type: str) -> dict[str, Any]:
     return {
         "mediaType": media_type,
-        "digest": f"sha256:{hashlib.sha256(content).hexdigest()}",
+        "digest": sha256_digest(content),
         "size": len(content),
     }
 
@@ -368,7 +375,7 @@ def create_layout(root: Path) -> None:
     )
     layers = (
         store_blob(root, base, OCI_LAYER),
-        store_blob(root, update, OCI_LAYER),
+        store_blob(root, gzip.compress(update, mtime=0), OCI_GZIP_LAYER),
     )
 
     config = json_bytes(
@@ -382,7 +389,7 @@ def create_layout(root: Path) -> None:
             },
             "rootfs": {
                 "type": "layers",
-                "diff_ids": [item["digest"] for item in layers],
+                "diff_ids": [sha256_digest(base), sha256_digest(update)],
             },
             "history": [
                 {"created_by": "create base files"},
@@ -418,13 +425,17 @@ def read_blob(root: Path, item: Mapping[str, Any]) -> bytes:
         expected_size = item["size"]
     except (KeyError, ValueError, AttributeError) as error:
         raise ValueError("invalid descriptor") from error
-    if algorithm != "sha256" or len(encoded) != 64:
+    if (
+        algorithm != "sha256"
+        or len(encoded) != 64
+        or any(character not in "0123456789abcdef" for character in encoded)
+    ):
         raise ValueError("unsupported or malformed digest")
 
     content = (root / "blobs" / algorithm / encoded).read_bytes()
     if len(content) != expected_size:
         raise ValueError("descriptor size mismatch")
-    if hashlib.sha256(content).hexdigest() != encoded:
+    if sha256_digest(content) != item["digest"]:
         raise ValueError("descriptor digest mismatch")
     return content
 
@@ -453,10 +464,25 @@ def select_image(
     if config.get("rootfs", {}).get("type") != "layers":
         raise ValueError("unsupported rootfs type")
     diff_ids = config["rootfs"]["diff_ids"]
-    layer_digests = [item["digest"] for item in manifest["layers"]]
-    if diff_ids != layer_digests:
-        raise ValueError("uncompressed layer identities do not match")
+    if len(diff_ids) != len(manifest["layers"]):
+        raise ValueError("the layer and DiffID counts differ")
     return manifest, config
+
+
+def read_layer(root: Path, layer: Mapping[str, Any], diff_id: str) -> bytes:
+    content = read_blob(root, layer)
+    media_type = layer.get("mediaType")
+    if media_type == OCI_GZIP_LAYER:
+        with gzip.GzipFile(fileobj=io.BytesIO(content)) as stream:
+            content = stream.read(MAX_TAR_BYTES + 1)
+    elif media_type != OCI_LAYER:
+        raise ValueError("unsupported OCI layer media type")
+
+    if len(content) > MAX_TAR_BYTES:
+        raise ValueError("uncompressed layer exceeds lab size limit")
+    if sha256_digest(content) != diff_id:
+        raise ValueError("uncompressed layer DiffID mismatch")
+    return content
 
 
 def safe_archive_name(name: str) -> str:
@@ -478,10 +504,11 @@ def remove_path(files: dict[str, bytes], target: str) -> None:
 def merged_files(
     root: Path,
     layers: Iterable[Mapping[str, Any]],
+    diff_ids: Iterable[str],
 ) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
-    for layer in layers:
-        content = read_blob(root, layer)
+    for layer, diff_id in zip(layers, diff_ids, strict=True):
+        content = read_layer(root, layer, diff_id)
         with tarfile.open(fileobj=io.BytesIO(content), mode="r:") as archive:
             members = tuple(archive.getmembers())
 
@@ -525,18 +552,20 @@ class ImageLayoutTests(unittest.TestCase):
             operating_system="linux",
             architecture="amd64",
         )
-        files = merged_files(self.root, manifest["layers"])
+        diff_ids = config["rootfs"]["diff_ids"]
+        files = merged_files(self.root, manifest["layers"], diff_ids)
 
         self.assertEqual(files, {"app/main.py": b'print("version 2")\n'})
         self.assertEqual(config["config"]["User"], "65532:65532")
 
     def test_whiteout_does_not_erase_bytes_from_lower_layer(self) -> None:
-        manifest, _config = select_image(
+        manifest, config = select_image(
             self.root,
             operating_system="linux",
             architecture="amd64",
         )
-        base = read_blob(self.root, manifest["layers"][0])
+        base_diff_id = config["rootfs"]["diff_ids"][0]
+        base = read_layer(self.root, manifest["layers"][0], base_diff_id)
 
         with tarfile.open(fileobj=io.BytesIO(base), mode="r:") as archive:
             old = archive.extractfile("app/config.txt")
@@ -544,18 +573,34 @@ class ImageLayoutTests(unittest.TestCase):
             self.assertEqual(old.read(), b"retired-setting=true\n")
 
     def test_corrupted_blob_is_rejected_before_layer_use(self) -> None:
-        manifest, _config = select_image(
+        manifest, config = select_image(
             self.root,
             operating_system="linux",
             architecture="amd64",
         )
-        layer = manifest["layers"][0]
+        layer = manifest["layers"][1]
         encoded = layer["digest"].split(":", 1)[1]
         path = self.root / "blobs" / "sha256" / encoded
         path.write_bytes(path.read_bytes() + b"corrupt")
 
         with self.assertRaisesRegex(ValueError, "size mismatch"):
-            merged_files(self.root, manifest["layers"])
+            merged_files(self.root, manifest["layers"], config["rootfs"]["diff_ids"])
+
+    def test_compressed_descriptor_and_diff_id_are_distinct(self) -> None:
+        manifest, config = select_image(
+            self.root,
+            operating_system="linux",
+            architecture="amd64",
+        )
+        base, update = manifest["layers"]
+        base_diff_id, update_diff_id = config["rootfs"]["diff_ids"]
+
+        self.assertEqual(base["digest"], base_diff_id)
+        self.assertNotEqual(update["digest"], update_diff_id)
+        decoded = read_layer(self.root, update, update_diff_id)
+        self.assertEqual(sha256_digest(decoded), update_diff_id)
+        with self.assertRaisesRegex(ValueError, "DiffID mismatch"):
+            read_layer(self.root, update, update["digest"])
 
     def test_unsupported_platform_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "no compatible"):
@@ -576,9 +621,9 @@ Save it as `test_oci_layout.py` in a disposable directory and run:
 python -m unittest -v test_oci_layout.py
 ```
 
-The example uses uncompressed layers, so each layer descriptor digest equals its DiffID. A production inspector must support the declared compression media type, verify the compressed descriptor first, then calculate the DiffID over the uncompressed stream while applying decompression limits.
+The uncompressed base uses one byte stream for both identities. The update's descriptor covers the gzip blob and its DiffID covers the expanded tar. The fixture uses Python 3.10 or later and sets the gzip timestamp to zero. Keep the Python and compression-tool versions with any byte-for-byte comparison across build environments.
 
-The parser validates archive paths and reads members without extracting them. A production parser also needs limits on object sizes, layer count, archive members, decompression ratio, JSON depth, and total work.
+The parser reads archive members into an in-memory view. Run it on the generated fixture. A service that accepts external layouts also needs bounds on stored object sizes, layer count, archive members, decompression ratio, JSON depth, and total work.
 
 ## 19. Predict cache invalidation before building
 
@@ -670,7 +715,7 @@ It prevents leaked context, ineffective deletion, redundant transfer, invalid ca
 
 ## Practical Observation
 
-Run the OCI layout lab and inspect `index.json`, then follow each descriptor to `blobs/sha256`. Confirm the merged view lacks `config.txt`, open the base layer to find its bytes, corrupt a copy of one blob, and verify that inspection fails before applying the layer.
+Run the OCI layout lab. In the compressed-layer test, compare the update's manifest descriptor with its entry in `rootfs.diff_ids`. The descriptor identifies the stored blob in `blobs/sha256`. The DiffID is checked after decoding. The same test deliberately supplies the descriptor digest where the DiffID belongs and observes the mismatch. Use the whiteout test to find `config.txt` in the base layer even though the merged view omits it.
 
 ## Looking Ahead
 
@@ -683,6 +728,7 @@ Understanding the object graph explains what a build produces. Chapter 80 design
 - [OCI Image Configuration](https://github.com/opencontainers/image-spec/blob/main/config.md)
 - [OCI Image Layer Filesystem Changeset](https://github.com/opencontainers/image-spec/blob/main/layer.md)
 - [OCI Image Layout](https://github.com/opencontainers/image-spec/blob/main/image-layout.md)
+- [Python `gzip.compress()` and reproducible timestamps](https://docs.python.org/3.14/library/gzip.html#gzip.compress)
 - [Docker build context](https://docs.docker.com/build/concepts/context/)
 - [Docker build cache invalidation](https://docs.docker.com/build/cache/invalidation/)
 - [Linux kernel documentation: Overlay Filesystem](https://docs.kernel.org/filesystems/overlayfs.html)

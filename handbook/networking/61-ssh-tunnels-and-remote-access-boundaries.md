@@ -103,11 +103,11 @@ Useful observations include:
 | --- | --- |
 | Show client version | `ssh -V` |
 | Show effective configuration | `ssh -G host-alias` |
-| Find a known-host entry | `ssh-keygen -F host.example` |
+| Find a known-host entry | `ssh-keygen -F host.example` or `ssh-keygen -F '[host.example]:2222'` for a non-default port |
 | Show a public-key fingerprint | `ssh-keygen -lf host-key.pub` |
 | Diagnose one authorized connection | `ssh -vv host-alias` |
 
-`ssh -G` expands configuration without opening the network connection, making it useful for reviewing destination, user, port, jump route, identities, and forwarding. Debug output can reveal hostnames, usernames, paths, and network topology; sanitize it before sharing.
+`ssh -G` evaluates host and match rules, prints the resulting settings, and exits before opening an SSH session. Configuration can still contain rules that resolve names or run a local `Match exec` command. Review a trusted configuration before evaluating it. Debug output can reveal hostnames, usernames, paths, and network topology. Redact those details before sharing it.
 
 Do not use `StrictHostKeyChecking=no`, an empty known-hosts file, or automatic key deletion to suppress identity errors. Do not test forwarding by binding wildcard listeners on production systems. Use an authorized disposable endpoint and close tunnels when the observation ends.
 
@@ -162,11 +162,35 @@ It prevents bypassed host checks, exposed listeners, shared-key churn, fragile n
 
 ## Handbook Principle #61
 
-> Verify the host, authorize the user narrowly, and describe every SSH tunnel by both listeners and both connection endpoints.
+> Verify the host, authorize the user narrowly, and identify every forward's listening address, listener owner, and destination.
 
 ## Practical Observation
 
-Run `ssh -G` for an existing host alias without connecting. Record the effective hostname, user, port, jump route, identity files, host-key policy, and any forward directives; redact personal paths before sharing. Draw the listener and destination side of each configured forward and identify which machine resolves the destination name.
+Review a disposable OpenSSH configuration before any connection. Save the following as `ssh-observation.conf` in a scratch directory.
+
+```text
+Host handbook-lab
+    HostName host.example.test
+    User developer
+    Port 2222
+    LocalForward 127.0.0.1:15432 database.example.test:5432
+
+Host *
+    Port 22
+    StrictHostKeyChecking yes
+    ForwardAgent no
+```
+
+From that directory, ask OpenSSH to show the effective plan for each alias.
+
+```text
+ssh -F ./ssh-observation.conf -G handbook-lab
+ssh -F ./ssh-observation.conf -G other-lab
+```
+
+For `handbook-lab`, find `hostname host.example.test`, `user developer`, `port 2222`, and a local forward bound to `127.0.0.1:15432`. OpenSSH may display the bind point as `[127.0.0.1]:15432`. The server side would look up `database.example.test` and connect to port `5432` if the forward were used. For `other-lab`, find `port 22` and no local-forward directive. Both effective configurations enable strict host-key checking and disable agent forwarding. In this exercise, these commands open no listeners or SSH sessions.
+
+Move the two `Host` blocks into the opposite order in the scratch file and repeat the first lookup. The effective port becomes `22` because OpenSSH takes the first applicable value for this setting. Apply the same check to an approved profile when an alias unexpectedly uses another port, user, or host-key policy.
 
 ## Looking Ahead
 
@@ -179,3 +203,4 @@ SSH can intentionally proxy selected traffic. Chapter 62 broadens the view to fi
 - [RFC 4253: The Secure Shell (SSH) Transport Layer Protocol](https://www.rfc-editor.org/rfc/rfc4253)
 - [OpenBSD `ssh(1)` manual](https://man.openbsd.org/ssh)
 - [OpenBSD `ssh_config(5)` manual](https://man.openbsd.org/ssh_config)
+- [OpenBSD `ssh-keygen(1)` manual](https://man.openbsd.org/ssh-keygen)

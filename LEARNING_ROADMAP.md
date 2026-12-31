@@ -257,6 +257,21 @@ Chapters 24–36 are drafted, one chapter per commit with its own table-of-conte
 
 Part IV moves beneath shell commands into the operating-system mechanisms that give files, processes, and services their meaning. The sequence separates namespace from storage, then connects execution, resource management, startup, and access control across Linux, macOS, and Windows.
 
+### Choose the next operating-system observation
+
+Start on an operating system you can inspect. You should be comfortable naming an exact path, identifying a process, and capturing a command's result. For each exercise, write down what you expect to see and which observation would lead you to investigate a different layer.
+
+| When you see | Start with | Evidence to collect |
+| --- | --- | --- |
+| A full filesystem with little visible data | [Storage stack](handbook/operating-systems/38-the-storage-stack-devices-volumes-filesystems-and-mounts.md) and [Allocation and durability](handbook/operating-systems/41-space-allocation-caching-and-durability.md) | Exact mount or volume and a comparison of reachable file usage with filesystem allocation. |
+| A restored file that behaves differently | [File identity and links](handbook/operating-systems/39-file-identity-hard-links-and-symbolic-links.md) and [Metadata and extended data](handbook/operating-systems/40-metadata-timestamps-attributes-and-extended-data.md) | New and old object identities, the primary content check, and the policy or metadata the application needs. |
+| A command that works interactively and fails as a service | [Process creation and exit](handbook/operating-systems/42-process-creation-execution-and-lifecycle.md) and [Services and background work](handbook/operating-systems/46-services-daemons-and-background-work.md) | Executable, working directory, service identity, and launch error or exit result. |
+| A slow process with unclear resource pressure | [Scheduling and accounting](handbook/operating-systems/43-scheduling-priorities-and-resource-accounting.md) and [Virtual memory](handbook/operating-systems/44-virtual-memory-and-process-address-spaces.md) | A bounded CPU sample, process and host memory measurements, and the time window of the symptom. |
+| A pipeline that hangs after its writer appears to exit | [Interprocess communication](handbook/operating-systems/45-interprocess-communication-and-coordination.md) | The endpoints and which process still owns each one. |
+| A denied request despite access to the final filename | [Identity and permissions](handbook/operating-systems/48-identity-permissions-acls-and-privilege-boundaries.md) | The actual requester and the path component or policy that denied the operation. |
+
+Finish with the [cross-platform investigation](handbook/operating-systems/49-a-cross-platform-operating-system-investigation.md). Keep one evidence record that ties a process instance and a path to a specific observation, includes the command and operating system, and names a check that could disprove your diagnosis.
+
 ### Phase 1: Filesystem identity and storage
 
 #### Chapter 37: Filesystems as Namespaces and Persistent State
@@ -361,6 +376,19 @@ Chapters 37–49 are drafted, one chapter per commit with its own table-of-conte
 ## Part V: Networking
 
 Part V follows data from one process to another across local, routed, and cloud networks. It builds from frames and addressing to application protocols, security boundaries, and evidence-driven troubleshooting.
+
+### Choose a starting point
+
+If you are learning the stack, start with the [loopback HTTP experiment](handbook/networking/50-a-packets-journey-through-the-network-stack.md#practical-observation). Predict what the TCP connection and HTTP response will show before running it. Continue in chapter order to see which additional observations a remote path requires.
+
+| What you see at work | Start here | Bring this evidence to the next step |
+| --- | --- | --- |
+| A name is missing, points somewhere unexpected, or resolves differently for another client | [DNS and name resolution](handbook/networking/55-dns-and-name-resolution.md), then [selected routes](handbook/networking/54-routing-gateways-and-path-selection.md) | Record the exact name, address family, and resolver context. For one returned address, record the selected interface and next hop. |
+| A service cannot accept a connection, or messages arrive incomplete | [Socket ownership](handbook/networking/56-sockets-ports-and-endpoint-ownership.md), then [UDP boundaries](handbook/networking/57-udp-datagrams-and-message-boundaries.md) or [TCP framing](handbook/networking/58-tcp-reliability-flow-control-and-connection-state.md) | Record the listener tuple and its owner. Compare the actual receive result with the transport and message framing the application expects. |
+| The connection reaches a service but identity verification fails | [TLS service identity](handbook/networking/60-tls-certificates-and-public-key-trust.md) or [SSH host identity](handbook/networking/61-ssh-tunnels-and-remote-access-boundaries.md) | Record the requested name, actual endpoint, client trust context, and exact error. |
+| The request reaches an HTTP endpoint and returns an unexpected status | [HTTP semantics](handbook/networking/59-http-semantics-and-api-behavior.md), then [intermediary evidence](handbook/networking/62-firewalls-nat-proxies-and-traffic-distribution.md) | Record the method, destination, status, and request ID. Identify which component generated the response before assigning ownership. |
+
+Close the exercise with the [incident handoff](handbook/networking/63-a-complete-network-troubleshooting-workflow.md#practical-observation). You should be able to name the highest boundary your evidence reaches, the missing observation, and who has access to it. The loopback labs need Python 3.10 or later. Use the diagnostic commands for your operating system when applying the same workflow to a service.
 
 ### Phase 1: Local delivery and internetworking
 
@@ -476,6 +504,19 @@ Keep one chapter per commit and prefer read-only inspection or isolated labs. Pa
 
 Part VI turns understood manual work into tested, observable automation. It begins with the automation decision, develops shell and Python implementation skills, and ends with scheduled and CI/CD execution.
 
+### Take a workflow from manual to repeatable
+
+Start with [the automation decision](handbook/automation/64-deciding-what-to-automate.md#practical-observation). Record the work that remains after automation, including review, exceptions, and maintenance. Choose one workflow whose inputs, successful result, and owner you can name.
+
+| Your next decision | Chapters to use | Evidence to keep |
+| --- | --- | --- |
+| Make a shell command safe to call from another program | [Script execution](handbook/automation/65-reliable-shell-script-execution.md) and [shell control flow](handbook/automation/66-shell-control-flow-functions-and-error-handling.md) | A valid run and a failed run with captured stdout, stderr, exit status, and output-path state. |
+| Turn structured input into a distributable command | [Data contracts](handbook/automation/67-structured-inputs-outputs-and-data-formats.md), [Python command structure](handbook/automation/68-python-programs-modules-and-the-standard-library.md), and [wheel verification](handbook/automation/71-python-environments-dependencies-and-packaging.md) | A rejected bad record, a parseable result, and a successful invocation of the installed command outside the source tree. |
+| Run work unattended and recover from interruption | [Configuration and events](handbook/automation/72-configuration-secrets-logging-and-observability.md), [recovery](handbook/automation/74-idempotency-state-retries-and-recovery.md), and [leases and queues](handbook/automation/76-scheduling-concurrency-and-work-queues.md) | A bounded failure report, the state after reopening a checkpoint, and the effect count after replay with the same operation key. |
+| Promote an artifact through delivery environments | [Project task interfaces](handbook/automation/75-task-runners-builds-and-repeatable-environments.md) and [the CI/CD lifecycle](handbook/automation/77-a-complete-ci-cd-automation-lifecycle.md) | The checked revision, artifact digest, target environment, post-deployment result, and recorded rollback artifact. |
+
+Use [the test-sensitivity exercise](handbook/automation/73-testing-linting-and-type-checking-automation.md#practical-observation) to check a risky assumption before scheduling or publishing. Change one behavior in the disposable example and verify that the expected test catches it.
+
 ### Phase 1: From commands to programs
 
 #### Chapter 64: Deciding What to Automate
@@ -586,7 +627,18 @@ Examples must run in disposable directories or isolated test systems and expose 
 
 ## Part VII: Docker and Containers
 
-Part VII explains containers as constrained processes packaged with filesystem content. It progresses from image construction through runtime state, security, multi-container systems, and orchestration.
+Part VII starts with a question you can answer about a running process or an image. For the offline models, use Python 3.10 or later. For the live labs, follow the chapter's engine, image, and platform requirements and use an approved disposable Linux environment.
+
+| Decision in front of you | Start here | Keep this evidence |
+| --- | --- | --- |
+| A rebuilt image disagrees with the last release. | [Image layers](handbook/containers/79-images-layers-build-contexts-and-caches.md) and [reproducible builds](handbook/containers/80-reproducible-and-efficient-container-builds.md) | The selected platform, base and dependency identities, and the layer or configuration that changed |
+| Decide whether the artifact can be promoted. | [Registry evidence](handbook/containers/81-registries-tags-digests-and-image-provenance.md) and the [delivery capstone](handbook/containers/89-a-complete-container-delivery-workflow.md) | The approved index, selected manifest, image configuration, and verification results |
+| A service stops, restarts, or loses data. | [Process lifecycle](handbook/containers/82-container-processes-signals-and-lifecycle.md), [container storage](handbook/containers/83-container-filesystems-volumes-and-persistent-data.md), and [runtime diagnosis](handbook/containers/86-resource-limits-health-logs-and-runtime-diagnosis.md) | The stopped instance ID, exit and limit evidence, and the data visible after replacement |
+| The service responds from one place and fails from another. | [Host and peer network paths](handbook/containers/84-container-networking-ports-and-service-discovery.md) and [Compose readiness](handbook/containers/85-multi-container-applications-with-compose.md) | The caller, address, resolved target, and response for each path |
+| A workload wants broader access. | [Isolation boundaries](handbook/containers/78-why-containers-work-isolation-not-tiny-virtual-machines.md) and [least privilege](handbook/containers/87-container-security-and-least-privilege.md) | The operation it needs, the control that governs it, and what the running process observes |
+| A rollout stalls while old replicas serve. | [Orchestration and rollout capacity](handbook/containers/88-orchestration-foundations-and-kubernetes-mental-models.md) | Pending replicas, available replicas, and the placement or availability constraint preserving the current state |
+
+To finish the part, pick a previous and a candidate release identity in the [delivery capstone](handbook/containers/89-a-complete-container-delivery-workflow.md). Predict what the packet should reject if the wrong platform starts, then run that test and explain which evidence would let an operator proceed. Carry the distinction between artifact identity, runtime evidence, and operational ownership into Part VIII.
 
 ### Phase 1: Images and execution
 
