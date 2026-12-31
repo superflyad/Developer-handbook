@@ -165,7 +165,7 @@ git status --short
 git check-ignore -v -- build/result.txt
 ```
 
-The status should report `.gitignore` and `source.txt` as untracked while omitting the generated result. The exact output format may vary; the selection rule should not.
+The status should report `.gitignore` and `source.txt` as untracked. The generated result matches `build/` and is omitted. The `-v` form identifies the source file, line number, and matching ignore pattern. See [git check-ignore](https://git-scm.com/docs/git-check-ignore).
 
 ## 13. Common misconceptions
 
@@ -236,7 +236,30 @@ Clear policy prevents noisy diffs, costly clones, accidental secret exposure, an
 
 ## Practical Observation
 
-Run Section 12, then add and commit `source.txt`. Add `source.txt` to `.gitignore`. Verify that it is still tracked with `git ls-files -- source.txt`. Explain why changing an ignore rule cannot alter a prior commit.
+Continue in the disposable repository from Section 12. Make a baseline with tracked CRLF bytes, then change the ignore rules and text attributes. Predict which commands inspect path selection and which inspect the representation of the file.
+
+```bash
+git config core.autocrlf false
+printf 'source\r\n' > source.txt
+git add -- .gitignore source.txt
+git commit -m 'Record initial source file'
+
+printf '%s\n' 'source.txt' >> .gitignore
+git check-ignore --no-index -v -- source.txt
+git ls-files -- source.txt
+
+printf '%s\n' 'source.txt text eol=lf' > .gitattributes
+git add -- .gitattributes
+git ls-files --eol -- source.txt
+
+git add --renormalize -- source.txt
+git ls-files --eol -- source.txt
+git diff --cached --name-only
+```
+
+`--no-index` asks `check-ignore` to show the matching rule even though the path is tracked. `git ls-files` still lists `source.txt`, so the ignore pattern has left its tracked state intact.
+
+Before renormalizing, `--eol` reports `i/crlf` and `w/crlf`. The `i/` field describes the index, and `w/` describes the working file. After renormalizing, the index reports `i/lf` while the existing working file still reports `w/crlf`. The last command shows the two staged paths, `.gitattributes` and `source.txt`. See [git ls-files](https://git-scm.com/docs/git-ls-files) and [git add](https://git-scm.com/docs/git-add).
 
 ## Looking Ahead
 
@@ -247,3 +270,6 @@ With content policy established, Chapter 29 explains how branch and tag names se
 - [Git ignore rules](https://git-scm.com/docs/gitignore)
 - [Git attributes](https://git-scm.com/docs/gitattributes)
 - [GitHub guidance on sensitive data](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository)
+- [Git check-ignore](https://git-scm.com/docs/git-check-ignore)
+- [Git ls-files](https://git-scm.com/docs/git-ls-files)
+- [Git add](https://git-scm.com/docs/git-add)
