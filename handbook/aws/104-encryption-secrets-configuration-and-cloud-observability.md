@@ -192,6 +192,63 @@ A feature flag is production code with multiple paths. Test both states, include
 
 Do not use dynamic configuration to bypass code review or make a breaking data-model change instantaneously.
 
+### Practice: keep the last validated configuration across an empty poll
+
+AWS recommends the AppConfig Agent for application-side retrieval and caching. When using the data API directly, poll with the current session token once, take the next token from the response, and wait the specified interval before another poll. An empty payload can mean the session already received the current configuration. [AppConfig retrieval protocol](https://docs.aws.amazon.com/appconfig/latest/userguide/about-data-plane.html) · [AppConfig Agent](https://docs.aws.amazon.com/appconfig/latest/userguide/appconfig-agent.html).
+
+```python
+from dataclasses import dataclass
+import json
+import unittest
+
+
+@dataclass(frozen=True)
+class PollState:
+    next_token: str
+    next_poll_at: int
+    checkout_enabled: bool | None
+    result: str
+
+
+def accept_response(previous, *, token, delay, now, payload):
+    if not token or delay < 0:
+        raise ValueError("missing poll metadata")
+    current = previous.checkout_enabled
+    if not payload:
+        result = "unchanged" if current is not None else "no validated configuration"
+        return PollState(token, now + delay, current, result)
+    try:
+        document = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return PollState(token, now + delay, current, "rejected invalid JSON")
+    if not isinstance(document, dict) or type(document.get("checkout_enabled")) is not bool:
+        return PollState(token, now + delay, current, "rejected invalid flag")
+    return PollState(token, now + delay, document["checkout_enabled"], "accepted")
+
+
+class ConfigurationPollTests(unittest.TestCase):
+    prior = PollState("used-token", 100, True, "accepted")
+
+    def test_empty_poll_keeps_cached_value_and_advances_session(self):
+        observed = accept_response(self.prior, token="next", delay=60, now=120, payload=b"")
+        self.assertEqual(observed, PollState("next", 180, True, "unchanged"))
+
+    def test_invalid_value_leaves_last_validated_setting_in_effect(self):
+        observed = accept_response(
+            self.prior, token="next", delay=20, now=120,
+            payload=b'{"checkout_enabled":"false"}',
+        )
+        self.assertEqual(observed, PollState("next", 140, True, "rejected invalid flag"))
+
+    def test_first_empty_response_does_not_create_a_configuration(self):
+        initial = PollState("start", 0, None, "starting")
+        observed = accept_response(initial, token="next", delay=60, now=0, payload=b"")
+        self.assertIsNone(observed.checkout_enabled)
+        self.assertEqual(observed.result, "no validated configuration")
+```
+
+Save as `test_config_poll.py` and run `python -m unittest -v test_config_poll.py`. A rejected document needs an observable error and an owner, because a later empty poll does not turn it into a validated configuration. Define the startup and stale-cache behavior for the application, and keep session tokens and raw configuration out of logs. The fixture models successful API responses. Handle expired or uncertain tokens with the documented session protocol and a bounded retry policy. [GetLatestConfiguration response fields](https://docs.aws.amazon.com/appconfig/2019-10-09/APIReference/API_appconfigdata_GetLatestConfiguration.html).
+
 ## 13. Metrics, logs, and traces answer different questions
 
 - **Metrics** aggregate numeric behavior over time and support inexpensive alerting.
