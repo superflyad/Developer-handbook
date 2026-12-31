@@ -406,6 +406,25 @@ queries, cache keys, and authorization tests. Keep attachments in object storage
 
 The record is specific enough to challenge. If tenant restore takes eight hours or a dedicated-storage contract appears, the trigger causes reevaluation; it does not prove that the original team failed.
 
+### Practice: reopen a decision when the recovery evidence changes
+
+ADR-0017 chose shared storage and committed to a tenant-scoped restore within four hours. A representative restore of a large tenant reports these serial phases. The clock starts when the operator declares the recovery and stops when the restored data is validated and available through the normal tenant read path.
+
+| Phase | Observed minutes |
+| --- | ---: |
+| Retrieve the required backup material | 38 |
+| Restore to isolated staging | 142 |
+| Reconstruct the tenant and check referential integrity | 53 |
+| Verify scope and make validated data available | 25 |
+
+A second, smaller-tenant rehearsal finishes in 226 minutes. The production write-latency dashboard is within its target. Before reading on, decide whether the original recovery commitment has evidence at the large-tenant boundary and what the review should authorize.
+
+The representative large-tenant restore took 258 minutes, exceeding the 240-minute limit by 18 minutes. The smaller restore and the latency dashboard answer different questions. Open a review of large-tenant placement and the recovery workflow. Preserve the accepted record and its original rationale. Check that the rehearsal used current data shape, worker concurrency, and the intended permissions before assigning the extra time to the storage choice.
+
+Ask the owner to compare reducing serial reconstruction time with a separate placement tier. Measure each candidate under the same recovery clock and scope. Require verification that other tenants' data stays inaccessible, as well as capacity and cost evidence. If a replacement is accepted, its ADR can restate shared storage as the default and specify the evidence-based placement rule for larger tenants. Link the replacement to ADR-0017 and distinguish acceptance from rollout. Until the required recovery evidence exists, the migration decision can proceed to rehearsal while the affected launch expansion stays gated.
+
+[The AWS ADR process](https://docs.aws.amazon.com/prescriptive-guidance/latest/architectural-decision-records/adr-process.html) describes recording decisions in context and superseding accepted decisions with a linked record. See [Chapter 117](117-a-complete-system-design-review.md) for turning recovery evidence into launch conditions.
+
 ## 21. Encode a decision-quality contract
 
 An executable contract can detect incomplete records before acceptance:
