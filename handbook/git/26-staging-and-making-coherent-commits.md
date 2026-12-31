@@ -72,7 +72,9 @@ git status --short
 
 An ordinary `git commit` without path operands creates a commit from the index. The working tree may still contain unstaged changes. `git status` after the commit is part of completion, not an optional extra.
 
-`git commit -a` has a different selection rule: it stages tracked modified and deleted paths but does not add new untracked files. It can be convenient only when that complete tracked-file scope is intended.
+`git commit -a` updates the index from tracked modified and deleted paths before committing. Newly created, untracked files still need an explicit add.
+
+Giving `git commit` a path changes the selection again. `git commit -m 'Describe the change' -- parser.txt` records the current working-tree content of that known path and leaves changes staged for other paths out of the commit. This can differ from the staged version you reviewed. To record the reviewed snapshot, use the ordinary invocation shown above. See [git commit](https://git-scm.com/docs/git-commit).
 
 ## 7. Write messages for future readers
 
@@ -134,7 +136,7 @@ git commit -m 'Document parser behavior'
 git status --short
 ```
 
-The first commit should contain `parser.txt` only. `scratch.txt` remains untracked. Do not assume the scratch file is safe to delete merely because it was not committed; it still belongs to whoever created it.
+The new commit should change only `parser.txt` relative to its parent. `scratch.txt` remains untracked. Do not assume the scratch file is safe to delete merely because it was not committed; it still belongs to whoever created it.
 
 ## 12. Common misconceptions
 
@@ -205,7 +207,23 @@ Focused commits accelerate review, rollback, blame investigation, and future mai
 
 ## Practical Observation
 
-Run Section 11 in a disposable repository. After the first commit, compare `git show --name-only --format= HEAD` with `git status --short`. Explain why one lists `parser.txt` and the other lists `scratch.txt`.
+After Section 11, `parser.txt` is tracked in the disposable repository and `scratch.txt` is still untracked. Predict what an ordinary commit would record after these commands, then compare it with the path-limited commit below.
+
+```bash
+printf '%s\n' 'reviewed parser draft' > parser.txt
+git add -- parser.txt
+printf '%s\n' 'new working edit' > parser.txt
+printf '%s\n' 'parser test plan' > tests.txt
+git add -- tests.txt
+
+git show :parser.txt
+git diff --cached --name-only
+git commit -m 'Observe a path-limited commit' -- parser.txt
+git show HEAD:parser.txt
+git diff --cached --name-only
+```
+
+Before the commit, the index has `reviewed parser draft` and `tests.txt` is staged. The path-limited commit records `new working edit` for `parser.txt`. The last diff still lists `tests.txt` as staged for a later commit. If you intended to publish the reviewed index content, adding a pathname to the commit command would have changed the result.
 
 ## Looking Ahead
 
