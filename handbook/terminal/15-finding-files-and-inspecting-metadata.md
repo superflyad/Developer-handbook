@@ -38,7 +38,9 @@ logs          starting point
 
 `find` traverses beneath each starting point and evaluates the expression for each encountered entry.
 
-State the starting point explicitly. An accidental `find /` is not merely slower than `find .`; it crosses a much larger authority, performance, and error boundary.
+State the starting point explicitly. By default, `find` examines symbolic links as entries and skips traversal into the directories they point to. POSIX `-H` changes this for links supplied as starting points, while `-L` follows links encountered during traversal too. Use these options only when the linked trees belong in the search. See [POSIX find](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/find.html).
+
+An accidental `find /` is not merely slower than `find .`; it crosses a much larger authority, performance, and error boundary.
 
 ## 3. Quote patterns meant for `find`
 
@@ -62,7 +64,7 @@ find . -type d -empty -print
 find . -type f -mtime -2 -print
 ```
 
-Exact size units and timestamp rounding rules vary by implementation and deserve a manual-page check. Treat examples as query shapes, not universal natural-language translations.
+These examples use GNU `find`. GNU `-size +1M` selects files whose sizes, rounded up to units of 1 MiB, exceed one unit. POSIX defines `-size` in 512-byte units by default or bytes with a `c` suffix. POSIX `-mtime -2` selects entries with fewer than two elapsed 24-hour periods after rounding down. Check the local manual before carrying an expression to a different implementation. See [GNU find size tests](https://man7.org/linux/man-pages/man1/find.1.html) and [POSIX find](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/find.html).
 
 Adjacent tests are commonly combined as logical AND. OR and negation can be expressed too:
 
@@ -82,10 +84,10 @@ Do not confuse logical selection with traversal control. A test may reject an en
 For example:
 
 ```bash
-find . -name .git -prune -o -type f -name '*.md' -print
+find . -type d -name .git -prune -o -type f -name '*.md' -print
 ```
 
-Read this as two branches: prune `.git`; otherwise print matching Markdown files.
+When `find` reaches a directory named `.git`, `-prune` stops descent and evaluates to true, so `-o` skips the printing branch for that entry. Other entries are printed only if they match both file tests. With `-depth`, children are visited first and `-prune` has no effect. See [POSIX find](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/find.html).
 
 ## 6. Metadata gives evidence about an object
 
@@ -96,7 +98,7 @@ stat -- README.md       # common GNU form
 file -- README.md
 ```
 
-`stat` reports metadata such as type, size, ownership, mode, and timestamps. Its options and output differ substantially between GNU/Linux and macOS.
+`stat` reports metadata such as type, size, ownership, mode, and timestamps. Its options and output differ substantially between GNU/Linux and macOS. GNU `stat` reports on a symbolic link itself by default. Pass `-L` if you need metadata for the target. See [GNU Coreutils stat](https://www.gnu.org/software/coreutils/manual/html_node/stat-invocation.html).
 
 `file` examines data and other evidence to classify an object. Its result is an informed classification, not a security guarantee and not a substitute for parsing the format.
 
@@ -137,7 +139,7 @@ find . -type f -print | while read -r path; do
 done
 ```
 
-For display to a person, ordinary `-print` may be adequate. For machine transport, use a NUL-delimited interface where supported:
+For display to a person, ordinary `-print` may be adequate. For machine transport, use the NUL-delimited form defined in [POSIX.1-2024 find](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/find.html). Check older implementations for support.
 
 ```bash
 find . -type f -print0
@@ -161,19 +163,17 @@ The semicolon form runs once per match and requires quoting or escaping from the
 find . -type f -name '*.log' -exec wc -l -- {} \;
 ```
 
-Use per-file invocation only when the action truly requires it.
+With the batched form, a nonzero status from any invocation makes `find` exit nonzero. With the semicolon form, the child's status controls the truth of that action for the current entry. Check `find`'s exit status separately, since a false expression can simply mean an entry failed a test. See [POSIX find](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/find.html).
 
 ## 11. Understand the `xargs` boundary
 
-`xargs` turns input records into command arguments. Default blank-delimited input is unsafe for arbitrary filenames.
-
-When both tools support it:
+`xargs` turns input records into command arguments. Its default parser treats blanks, newlines, quotes, and backslashes as syntax. Pair `find -print0` with `xargs -0` to preserve arguments containing these characters. Both options are specified in POSIX.1-2024. This example uses GNU `xargs`.
 
 ```bash
-find . -type f -print0 | xargs -0 wc -l --
+find . -type f -print0 | xargs -0 -r wc -l --
 ```
 
-Even with correct delimiters, behavior for empty input varies by implementation unless an option such as GNU `-r` is used. `find -exec ... {} +` often expresses the relationship more directly.
+GNU `-r` skips the command when input is empty. The `find -exec ... {} +` form also skips the command when there are no matches, and gives you one exit status for the traversal and batched commands. See [POSIX xargs](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/xargs.html) and the [GNU xargs manual](https://man7.org/linux/man-pages/man1/xargs.1.html).
 
 Also consider time-of-check/time-of-use races: another actor may replace a matched pathname between discovery and action. Strong security boundaries require APIs and designs stronger than a pathname pipeline.
 
@@ -248,9 +248,7 @@ Selection, traversal, representation, and action are distinct stages. Keeping th
 
 ## From the Field
 
-A maintenance job pipes newline-separated `find` output into `xargs rm`. A user creates a filename containing a newline and text resembling another path. The consumer no longer receives the same set of names that the producer found.
-
-The defect is a broken representation contract. NUL-delimited transport or direct `-exec` preserves pathname boundaries.
+A report counts log lines by piping `find` output into plain `xargs wc -l`. When a team adds a directory named `worker logs`, `wc` reports missing files. The original query found each file correctly. The intermediate parser split some pathnames into multiple arguments. Use NUL-delimited transport or direct `-exec` so `wc` receives each matched pathname intact.
 
 ## Engineering Review
 
@@ -284,19 +282,40 @@ Precise queries reduce manual browsing, unnecessary content reads, accidental ma
 
 ## Practical Observation
 
-In a disposable directory on macOS or Linux:
+In a fresh Bash session on Linux or macOS, predict which files each command will report. Use a new directory so the result depends only on the fixtures below.
 
 ```bash
-mkdir -p source vendor nested
-printf '%s\n' alpha > source/one.txt
-printf '%s\n' beta > nested/two.txt
-printf '%s\n' ignored > vendor/three.txt
+(
+  set -eu
+  practice=$(mktemp -d)
+  printf 'practice=%s\n' "$practice"
+  cd -- "$practice"
 
-find . -name vendor -prune -o -type f -name '*.txt' -print
-find . -type f -name '*.txt' -exec wc -l -- {} +
+  mkdir source vendor
+  printf '%s\n' alpha > 'source/two words.txt'
+  printf '%s\n' gamma > source/notes.md
+  printf '%s\n' ignored > vendor/third.txt
+
+  find . -type f -name '*.txt' -print
+  find . -type d -name vendor -prune -o -type f -name '*.txt' -print
+  find . -type d -name vendor -prune -o -type f -name '*.txt' -exec wc -l -- {} +
+
+  rm -- 'source/two words.txt' source/notes.md vendor/third.txt
+  rmdir -- source vendor
+  cd ..
+  rmdir -- "$practice"
+)
 ```
 
-Explain which expression prevents descent into `vendor`, why the pattern is quoted, and how the second command preserves each pathname as an argument.
+The first query prints two paths in an unspecified order. The second prints only `./source/two words.txt`. The third reports one line from that file. It passes the whole name as one argument even though the name contains a space.
+
+## References
+
+- [POSIX.1-2024 find](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/find.html)
+- [POSIX.1-2024 xargs](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/xargs.html)
+- [GNU Findutils find](https://man7.org/linux/man-pages/man1/find.1.html)
+- [GNU Findutils xargs](https://man7.org/linux/man-pages/man1/xargs.1.html)
+- [GNU Coreutils stat](https://www.gnu.org/software/coreutils/manual/html_node/stat-invocation.html)
 
 ## Looking Ahead
 
