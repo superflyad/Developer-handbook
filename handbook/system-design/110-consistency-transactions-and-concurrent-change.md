@@ -261,6 +261,54 @@ DynamoDB, for example, documents eventually and strongly consistent reads for ta
 
 Never make a security or uniqueness decision from a replica whose permitted lag can invalidate it unless the system has another enforcing boundary.
 
+### Practice: distinguish an old read snapshot from a lost commit
+
+A board sidebar holds a database read transaction open. Another connection commits a task update, but the sidebar's second read still reports the older revision. Predict what a fresh transaction can see and what happens if the sidebar tries to write while still using its earlier snapshot.
+
+Use Python 3.12 or later to run this SQLite write-ahead logging (WAL) fixture. It creates one disposable database and two independent connections in the same process. Each read below addresses the same row.
+
+```python
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+
+
+def task_version(db):
+    version, = db.execute("SELECT version FROM tasks WHERE task_id = 7").fetchone()
+    return version
+
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "tasks.db"
+    with closing(sqlite3.connect(path, autocommit=True)) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        writer.execute("CREATE TABLE tasks (task_id INTEGER PRIMARY KEY, version INTEGER)")
+        writer.execute("INSERT INTO tasks VALUES (7, 17)")
+
+        with closing(sqlite3.connect(path, autocommit=True)) as sidebar:
+            sidebar.execute("BEGIN")
+            assert task_version(sidebar) == 17
+            writer.execute("UPDATE tasks SET version = 18 WHERE task_id = 7")
+            assert task_version(writer) == 18
+            assert task_version(sidebar) == 17
+
+            try:
+                sidebar.execute("UPDATE tasks SET version = 19 WHERE task_id = 7")
+            except sqlite3.OperationalError as error:
+                assert error.sqlite_errorname == "SQLITE_BUSY_SNAPSHOT", error
+                sidebar.execute("ROLLBACK")
+            else:
+                raise AssertionError("Expected the old snapshot to reject the write")
+
+            sidebar.execute("BEGIN")
+            assert task_version(sidebar) == 18
+            sidebar.execute("COMMIT")
+            print("The old snapshot held revision 17; the fresh transaction sees 18.")
+```
+
+The new transaction observes the committed revision without a change to the database contents. [SQLite's isolation manual](https://www.sqlite.org/isolation.html) explains this behavior in WAL mode and the write error when an older snapshot would need to become a writer. End the old transaction and reevaluate the business operation using fresh state before updating again. This example holds a local read snapshot intentionally. In a distributed deployment, replica lag and routing can also yield old reads, and beginning a new transaction on the same lagging replica may still return the older revision.
+
 ## 13. Provide session guarantees where journeys need them
 
 Users often need guarantees weaker than global linearizability but stronger than arbitrary eventual reads:
