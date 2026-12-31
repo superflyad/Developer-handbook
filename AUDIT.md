@@ -55,7 +55,7 @@ The `v1.0.0` release was built from the tagged commit `2366046`. Its public mani
 | Operating systems | 37–49 | Scoped source checks and exercise results are recorded below, including which operating systems were used. |
 | Networking | 50–63 | Chapter 55 had initial scoped source work in PR #17. The part remains queued for a complete review. |
 | Automation | 64–77 | Scoped source checks and example results are recorded in the [automation review evidence](#automation-review-evidence). |
-| Containers | 78–89 | Queued. |
+| Containers | 78–89 | Scoped source checks and exercise results are recorded in the [container review evidence](#evidence-for-the-container-review). |
 | AWS | 90–105 | Chapter 97 had initial scoped source work in PR #17. The part remains queued for a complete review. |
 | System design | 106–117 | Queued. |
 | Observability | 118–129 | Queued. |
@@ -96,6 +96,17 @@ The Part V roadmap links the [symptom-based entry points](https://github.com/sup
 | 45–49 | [Pipe framing and EOF](https://github.com/superflyad/Developer-handbook/pull/88), service state, boot records, inherited ACLs, and [the investigation capstone](https://github.com/superflyad/Developer-handbook/pull/92). | Windows verified EOF after the last writer closed, looked up a service's host process, correlated boot records, inspected inherited ACL entries, and reproduced a path error by varying only the child's working directory. The observed service process's start time was unavailable. Linux and macOS service and boot guidance was reviewed by reference. |
 
 The [Git roadmap](https://github.com/superflyad/Developer-handbook/pull/71) and [operating-systems roadmap](https://github.com/superflyad/Developer-handbook/pull/85) were rebuilt as website pages and their exercise links checked against the generated chapters.
+
+### Evidence for the container review
+
+| Chapters | Scope | Verified examples and limits |
+| --- | --- | --- |
+| 78–80 | [Runtime isolation](https://github.com/superflyad/Developer-handbook/pull/127), [OCI layer identity](https://github.com/superflyad/Developer-handbook/pull/128), and [locked image dependencies](https://github.com/superflyad/Developer-handbook/pull/129). | Hosted Linux confirmed a read-only root, an empty effective capability set, and a usable bounded tmpfs. An offline fixture checked compressed layer digests and uncompressed DiffIDs separately. Hosted Buildx ran the exact Dockerfile, including network-disabled installation and its tests, and inspection linked the exported platform manifest to its image configuration. A separate [Buildx timestamp exercise](https://github.com/superflyad/Developer-handbook/pull/168) observed different uncompressed layer identities before normalization and matching manifest, config, and layer identities afterwards. |
+| 81–83 | [Attestation issuer checks](https://github.com/superflyad/Developer-handbook/pull/130), [process shutdown](https://github.com/superflyad/Developer-handbook/pull/131), and [persistent volume ownership](https://github.com/superflyad/Developer-handbook/pull/132). | Synthetic attestations exercised distinct issuer and builder policy. Hosted Linux observed orderly SIGTERM handling and an intentional nonzero exit. Replacing the volume consumer preserved the managed volume, discarded instance state, and respected a read-only mount. |
+| 84–87 | [Network paths](https://github.com/superflyad/Developer-handbook/pull/133), [Compose readiness and cleanup](https://github.com/superflyad/Developer-handbook/pull/134), [memory evidence](https://github.com/superflyad/Developer-handbook/pull/135), and [workload authority](https://github.com/superflyad/Developer-handbook/pull/136). | Hosted Linux observed the peer and published host paths, a single Compose initializer, volume retention and removal, the worker's effective memory cap and zero swap, and a runtime OOM report. Process flags and mount metadata confirmed the configured capability, seccomp, and filesystem controls. |
+| 88–89 | [Rollout capacity and readiness](https://github.com/superflyad/Developer-handbook/pull/137) and [release packet consistency](https://github.com/superflyad/Developer-handbook/pull/138). | The offline models reproduced a successful zero-surge update, a capacity stall, delayed availability, and mismatched index, platform, and configuration evidence. Those models use synthetic inputs. A separate [kind readiness exercise](https://github.com/superflyad/Developer-handbook/pull/172) observed EndpointSlice state and Service traffic before and after readiness on Kubernetes v1.37.0, then removed the test namespace and cluster. Registry policy remains outside the local tests. |
+
+The [Part VII roadmap](https://github.com/superflyad/Developer-handbook/pull/139) links the cases to their prerequisites and tells readers which observations to retain. The hosted experiments exercised Linux Docker Engine with pinned fixture images. Alternative runtimes, Windows containers, macOS host behavior, and production deployments remain outside their scope.
 
 ## Delivery review after the content audit
 
