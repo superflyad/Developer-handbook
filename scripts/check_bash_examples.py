@@ -102,21 +102,26 @@ def check_compose_lab(image: str) -> None:
     lab, = re.findall(r"^\x60{3}bash\n(.*?)\n\x60{3}$", sample, re.MULTILINE | re.DOTALL)
     print("Checking the Chapter 85 Compose readiness and teardown lab on Linux", flush=True)
     with TemporaryDirectory(prefix="handbook-compose-observation-") as directory:
+        workspace = Path(directory)
+        scratch = workspace / "scratch"
+        scratch.mkdir()
+        script = workspace / "compose-lab.sh"
+        script.write_text(lab, encoding="utf-8")
         result = subprocess.run(
-            ["bash", "--noprofile", "--norc", "-s"],
-            input=lab,
+            ["bash", "--noprofile", "--norc", str(script)],
             text=True,
             encoding="utf-8",
             cwd=directory,
-            env={**os.environ, "HANDBOOK_LAB_IMAGE": image, "TMPDIR": directory},
+            env={**os.environ, "HANDBOOK_LAB_IMAGE": image, "TMPDIR": str(scratch)},
             capture_output=True,
             timeout=105,
         )
-        if any(Path(directory).iterdir()):
+        print(result.stdout, end="", flush=True)
+        print(result.stderr, end="", flush=True)
+        if result.returncode:
+            raise SystemExit(f"The exact Compose lab exited with {result.returncode}")
+        if any(scratch.iterdir()):
             raise SystemExit("The lab's temporary Compose file or directory remains")
-    print(result.stdout, end="", flush=True)
-    if result.returncode:
-        raise SystemExit(result.stderr or "The exact Compose lab failed")
     project = re.search(r"(?m)^lab-project=([a-z0-9-]+)$", result.stdout)
     volume = re.search(r"(?m)^volume-retained-after-down=(\S+)$", result.stdout)
     if not project or not volume or "peer and host requests returned compose-ready" not in result.stdout:
