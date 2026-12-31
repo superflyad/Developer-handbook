@@ -166,6 +166,52 @@ Compare total CPU seconds, completed operations, and samples per operation as we
 
 If throughput is unconstrained, a faster version may use the same CPU while completing more work. That is an improvement visible in CPU per good operation, not necessarily lower utilization.
 
+### Practice: profile the same operation with two clocks
+
+A request appears slow in an elapsed-time profile. It performs a short calculation and then waits for another component. Predict how the wait and the calculation will appear when the profile instead measures CPU time used by the current thread.
+
+Run this fixture with CPython 3.11 or later on a platform that supports `time.thread_time`. It uses an explicit timer for each pass and the same workload in both.
+
+```python
+import cProfile
+import pstats
+import time
+
+
+def calculate():
+    return sum(number % 97 for number in range(450_000))
+
+
+def wait_for_result():
+    time.sleep(0.16)
+
+
+def workload():
+    score = calculate()
+    wait_for_result()
+    return score
+
+
+def profile(timer):
+    profiler = cProfile.Profile(timer=timer)
+    result = profiler.runcall(workload)
+    entries = pstats.Stats(profiler).get_stats_profile().func_profiles
+    return result, entries["calculate"].cumtime, entries["wait_for_result"].cumtime
+
+
+elapsed = profile(time.perf_counter)
+cpu = profile(time.thread_time)
+assert elapsed[0] == cpu[0]
+assert elapsed[2] >= 0.1
+assert elapsed[2] > cpu[2]
+print(f"Elapsed seconds: calculate={elapsed[1]:.3f}, wait={elapsed[2]:.3f}")
+print(f"Thread CPU seconds: calculate={cpu[1]:.3f}, wait={cpu[2]:.3f}")
+```
+
+The wait accumulates elapsed time while using little thread CPU. The calculation remains visible in both readings, with exact times affected by runtime overhead, timer resolution, and scheduling. The profiles measure separate executions with different instrumentation costs. To quantify off-CPU time, collect the two clocks around the same unprofiled execution before comparing their elapsed intervals. A slow dependency often calls for a latency, queue, or blocked-time investigation before changing local computation. Conversely, a hot CPU profile tells you where the measured thread runs. Use a separate workload measurement to decide whether a change improves the user-facing latency or throughput.
+
+[Python's timing documentation](https://docs.python.org/3.14/library/time.html#time.thread_time) defines the two clocks. Its [profiling documentation](https://docs.python.org/3.14/library/profile.html#using-a-custom-timer) describes explicit timer choice and the meaning of cumulative time. The fixture's sleep stands in for a known wait. A real elapsed profile alone cannot identify the waiting resource.
+
 ## 11. Confirm CPU saturation
 
 High CPU utilization alone is not proof of a CPU bottleneck. Look for:
@@ -240,6 +286,66 @@ Increasing the pool helps only when work can run in parallel and downstream reso
 Bound queues and make overload visible. An unbounded pool or queue converts a capacity limit into latency and memory failure.
 
 Use separate pools or concurrency limits for workloads with different priority and blocking behavior when shared capacity would cause head-of-line blocking.
+
+### Practice: time the work before the worker starts
+
+A short background calculation looks slow to its caller. A profile of the calculation starts only when a worker picks it up. Predict how much time that profile can explain when the only worker is busy with an older task.
+
+Run this Python 3 fixture. It warms a one-worker executor, measures an idle submission, and holds the only worker while submitting an identical calculation. An event makes the queue state explicit.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from time import perf_counter_ns
+
+
+def measured_calculation():
+    start = perf_counter_ns()
+    result = sum(range(100_000))
+    return start, perf_counter_ns(), result
+
+
+def block_worker(entered, release):
+    entered.set()
+    if not release.wait(timeout=3):
+        raise TimeoutError("Fixture did not release the worker")
+
+
+def phases(submitted, result):
+    started, finished, value = result
+    return started - submitted, finished - started, value
+
+
+entered = Event()
+release = Event()
+hold_interval = Event()
+with ThreadPoolExecutor(max_workers=1) as pool:
+    pool.submit(measured_calculation).result(timeout=2)  # Warm the worker.
+    idle_submission = perf_counter_ns()
+    idle = phases(idle_submission, pool.submit(measured_calculation).result(timeout=2))
+
+    blocked = pool.submit(block_worker, entered, release)
+    try:
+        assert entered.wait(timeout=2)
+        busy_submission = perf_counter_ns()
+        queued = pool.submit(measured_calculation)
+        assert not queued.running()
+        hold_interval.wait(timeout=0.1)
+        released_at = perf_counter_ns()
+    finally:
+        release.set()
+    blocked.result(timeout=2)
+    busy = phases(busy_submission, queued.result(timeout=2))
+
+assert idle[2] == busy[2]
+assert busy[0] >= released_at - busy_submission
+for label, (wait, service, _) in [("idle", idle), ("busy", busy)]:
+    print(f"{label}: queue {wait / 1e6:.2f} ms, service {service / 1e6:.2f} ms")
+```
+
+The busy request waits behind the older task before execution starts. The body profile covers service time and misses the controlled queue delay. Exact timings vary, but the gate guarantees that the queued work starts only after the release stamp. In a running service, record the submission and start times in the same monotonic clock domain. Pair queue age with rejected, canceled, and completed counts so requests that never start remain visible.
+
+[Python's executor documentation](https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.ThreadPoolExecutor) defines worker limits and pending futures. Chapter 114 covers deadline and admission choices when pending work cannot finish usefully.
 
 ## 15. Understand parallel speedup limits
 
@@ -608,6 +714,36 @@ For one slow operation, place wall duration, CPU time, runnable delay, lock wait
 ## Looking Ahead
 
 Chapter 124 separates allocation rate, retained heap, resident memory, fragmentation, caches, file descriptors, handles, and true leaks before changing limits or garbage-collector settings.
+
+### Practice: compare performance only after verifying the result
+
+A proposed optimization changes how a report counts jobs by owner. Before drawing a performance conclusion, verify that the candidate produces the same observable counts. Then time both variants on the same generated inputs.
+
+```python
+from collections import Counter
+from statistics import median
+from timeit import repeat
+
+
+def baseline(owners):
+    return {owner: owners.count(owner) for owner in set(owners)}
+
+
+def candidate(owners):
+    return dict(Counter(owners))
+
+
+for distinct in (4, 200):
+    owners = [f"team-{index % distinct}" for index in range(4000)]
+    expected = baseline(owners)
+    assert candidate(owners) == expected and sum(expected.values()) == len(owners)
+    print("records", len(owners), "distinct owners", distinct)
+    for function in (baseline, candidate):
+        samples = repeat(lambda: function(owners), repeat=5, number=3)
+        print(function.__name__, "median seconds per call", round(median(samples) / 3, 6))
+```
+
+[Python's timeit documentation describes repeating a timing measurement](https://docs.python.org/3.14/library/timeit.html#timeit.repeat). Choose the dataset shape before interpreting the measurements. The fixture compares mappings, where key order is outside its stated contract. If the report emits rows in a defined order, add an order assertion before accepting the change. Recheck the improvement with representative inputs before carrying it into a capacity plan or rollout decision.
 
 ## References
 

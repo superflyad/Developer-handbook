@@ -363,26 +363,24 @@ class FakeExecutor:
     def __init__(self, *, fail_on: str | None = None) -> None:
         self.fail_on = fail_on
         self.calls: list[str] = []
+        self.completed: list[str] = []
 
     def delete(self, identifier: str) -> None:
         self.calls.append(identifier)
         if identifier == self.fail_on:
             raise RuntimeError(f"synthetic failure for {identifier}")
+        self.completed.append(identifier)
 
 
 class CleanupTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.candidates = (
-            Candidate("young", age_days=6),
+    def test_plan_bounds_and_orders_eligible_actions(self) -> None:
+        candidates = (
             Candidate("old-b", age_days=90),
             Candidate("old-a", age_days=90),
-            Candidate("protected", age_days=365, protected=True),
             Candidate("middle", age_days=45),
         )
-
-    def test_plan_is_bounded_deterministic_and_excludes_protected(self) -> None:
         actions = plan_cleanup(
-            tuple(reversed(self.candidates)),
+            candidates,
             minimum_age_days=30,
             maximum_deletions=2,
         )
@@ -391,6 +389,22 @@ class CleanupTests(unittest.TestCase):
             actions,
             (DeleteAction("old-a"), DeleteAction("old-b")),
         )
+
+    def test_plan_excludes_protected_candidate_with_room_in_limit(self) -> None:
+        actions = plan_cleanup(
+            (Candidate("protected", age_days=365, protected=True),),
+            minimum_age_days=30,
+            maximum_deletions=1,
+        )
+        self.assertEqual(actions, ())
+
+    def test_plan_applies_inclusive_age_cutoff(self) -> None:
+        actions = plan_cleanup(
+            (Candidate("below", age_days=29), Candidate("at", age_days=30)),
+            minimum_age_days=30,
+            maximum_deletions=2,
+        )
+        self.assertEqual(actions, (DeleteAction("at"),))
 
     def test_plan_rejects_duplicate_identifiers(self) -> None:
         with self.assertRaisesRegex(ValueError, "unique"):
@@ -408,6 +422,7 @@ class CleanupTests(unittest.TestCase):
 
         self.assertEqual(result, ExecutionResult(planned=2, deleted=0))
         self.assertEqual(executor.calls, [])
+        self.assertEqual(executor.completed, [])
 
     def test_apply_calls_executor_in_plan_order(self) -> None:
         actions = (DeleteAction("a"), DeleteAction("b"))
@@ -417,8 +432,9 @@ class CleanupTests(unittest.TestCase):
 
         self.assertEqual(result, ExecutionResult(planned=2, deleted=2))
         self.assertEqual(executor.calls, ["a", "b"])
+        self.assertEqual(executor.completed, ["a", "b"])
 
-    def test_failure_propagates_and_exposes_attempted_calls(self) -> None:
+    def test_failure_stops_after_one_completed_action(self) -> None:
         actions = (
             DeleteAction("completed"),
             DeleteAction("fails"),
@@ -430,6 +446,7 @@ class CleanupTests(unittest.TestCase):
             execute_cleanup(actions, executor, dry_run=False)
 
         self.assertEqual(executor.calls, ["completed", "fails"])
+        self.assertEqual(executor.completed, ["completed"])
 
 
 if __name__ == "__main__":
@@ -442,7 +459,7 @@ Run it in a disposable directory:
 python -m unittest -v test_cleanup.py
 ```
 
-The final test records an important limitation: the function propagates the error but does not persist which action completed. Chapter 74 adds durable operation identity and checkpoints so a restart does not guess.
+The final test uses the fake's in-memory record to distinguish attempted calls from completed effects. The function propagates the error, and an actual restart needs a durable record. Chapter 74 adds operation identity and checkpoints for that purpose.
 
 ## 19. Review the suite as production code
 
@@ -458,6 +475,46 @@ Test code can contain defects, obscure intent, and consume significant runtime. 
 - a clear owner for fixtures and CI infrastructure.
 
 Occasionally demonstrate that a test catches its target defect by introducing a temporary mutation locally. A test that never fails under a plausible defect may be ceremonial rather than evidential.
+
+### Practice: establish the failing case before editing
+
+You have a report that a configured limit of zero becomes the default retry count. The contract allows a nonnegative integer. An omitted or null value uses the default. Before changing the function, save this Python 3.11+ fixture as `test_retry_limit.py` in a disposable folder.
+
+```python
+import json
+import unittest
+
+
+def retry_limit(payload):
+    selected = json.loads(payload).get("retry_limit")
+    if selected is not None and (type(selected) is not int or selected < 0):
+        raise ValueError("retry_limit must be a nonnegative integer")
+    return selected or 3
+
+
+class RetryLimitTests(unittest.TestCase):
+    def test_omitted_uses_default(self):
+        self.assertEqual(retry_limit("{}"), 3)
+
+    def test_null_uses_default(self):
+        self.assertEqual(retry_limit('{"retry_limit": null}'), 3)
+
+    def test_false_is_invalid(self):
+        with self.assertRaises(ValueError):
+            retry_limit('{"retry_limit": false}')
+
+    def test_positive_limit_is_used(self):
+        self.assertEqual(retry_limit('{"retry_limit": 2}'), 2)
+
+    def test_zero_disables_retries(self):
+        self.assertEqual(retry_limit('{"retry_limit": 0}'), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
+```
+
+Run `python -m unittest -v test_retry_limit` from the fixture folder. Record the actual and expected values in the single failing test. [Python defines integer zero as false in Boolean expressions](https://docs.python.org/3.14/library/stdtypes.html#truth-value-testing). Change the return line to `return 3 if selected is None else selected` and rerun the same command. The formerly failing case should now pass along with the other four. Use the [Git review handoff](../git/34-pull-requests-review-and-merge-policy.md) to preserve the observed behavior, proposed contract, and check result for the revision a teammate will review.
 
 ## Common Misconceptions
 
@@ -516,11 +573,109 @@ It catches defects near their source, shortens diagnosis, prevents flaky reruns,
 
 ## Practical Observation
 
-Save the complete example as `test_cleanup.py` in a disposable directory and run it. Then reverse the tie-breaker, remove the protected-resource filter, and call the executor during dry-run one change at a time. Confirm that a different focused test fails for each defect. Restore the code and add one table-driven boundary case of your own.
+Save the complete example as `test_cleanup.py` in a disposable directory and run it. Introduce one deliberate defect at a time in that copy, run the suite, then restore the original line.
+
+| Deliberate change | Test that should fail |
+| --- | --- |
+| Remove the identifier from the sort key | `test_plan_bounds_and_orders_eligible_actions` |
+| Ignore the protected flag | `test_plan_excludes_protected_candidate_with_room_in_limit` |
+| Change `>=` to `>` in the age filter | `test_plan_applies_inclusive_age_cutoff` |
+| Call the fake executor before returning from the dry-run branch | `test_dry_run_never_calls_executor` |
+
+Every changed test runs against in-memory candidates and a fake executor. The cutoff and protection fixtures leave room in the plan limit, so the limit cannot hide an incorrectly selected candidate. After restoring the code, add one boundary case of your own, such as a zero-action limit.
+
+### Practice: use a negative control for a regression test
+
+A report retry must return the same receipt and produce a single delivery. A test that reads only the receipt can pass even if the destination receives two reports. Run this fixture with Python 3.11 or later and see which assertion detects the intentionally duplicated effect.
+
+```python
+def publish(receipts, send, report_id, *, repeat_effect=False):
+    if report_id in receipts:
+        if repeat_effect:
+            send(report_id)
+        return receipts[report_id]
+
+    send(report_id)
+    receipts[report_id] = "accepted"
+    return receipts[report_id]
+
+
+def inspect(repeat_effect):
+    sent = []
+    receipts = {}
+    attempts = [
+        publish(receipts, sent.append, "r17", repeat_effect=repeat_effect)
+        for _ in range(2)
+    ]
+    return attempts, sent
+
+
+for variant, injected_bug in (("correct", False), ("planted regression", True)):
+    receipts, deliveries = inspect(injected_bug)
+    assert receipts == ["accepted", "accepted"]
+    try:
+        assert deliveries == ["r17"], "report delivered more than once"
+    except AssertionError as problem:
+        assert injected_bug, problem
+        print(variant, "detected:", problem)
+    else:
+        assert not injected_bug, "the regression assertion missed the defect"
+        print(variant, "passed")
+```
+
+Before relying on a new regression test, introduce a plausible local defect and check that the intended assertion fails for the relevant reason. Revert the defect before landing the test. In a workflow whose provider can time out after receiving a request, add the [recovery fixture](74-idempotency-state-retries-and-recovery.md) at the effect boundary so the test also observes the ambiguous outcome.
 
 ## Looking Ahead
 
 Tests can expose a partial effect, but safe continuation requires the automation to know what operation it is performing and which durable transitions occurred. Chapter 74 designs idempotency, checkpoints, bounded retries, reconciliation, and recovery.
+
+### Practice: verify that a database fixture enforces its contract
+
+A test says a job can reference an existing report, but it never tries a missing report. Check the actual enforcement in the test connection before taking the suite as evidence. This fixture uses Python 3.11+ and a temporary SQLite database.
+
+```python
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+INSERT = "INSERT INTO jobs (id, report_id) VALUES (?, ?)"
+
+with TemporaryDirectory() as directory:
+    db = Path(directory) / "jobs.db"
+    with closing(sqlite3.connect(db)) as setup:
+        setup.executescript(
+            """
+            CREATE TABLE reports (id TEXT PRIMARY KEY);
+            CREATE TABLE jobs (id TEXT PRIMARY KEY, report_id TEXT REFERENCES reports(id));
+            INSERT INTO reports VALUES ('r17');
+            """
+        )
+        setup.commit()
+
+    with closing(sqlite3.connect(db)) as unchecked:
+        unchecked.execute("PRAGMA foreign_keys = OFF")
+        unchecked.execute(INSERT, ("j1", "missing"))
+        assert unchecked.execute("SELECT report_id FROM jobs").fetchone() == ("missing",)
+        unchecked.rollback()
+
+    with closing(sqlite3.connect(db)) as checked:
+        checked.execute("PRAGMA foreign_keys = ON")
+        assert checked.execute("PRAGMA foreign_keys").fetchone() == (1,)
+        try:
+            checked.execute(INSERT, ("j1", "missing"))
+        except sqlite3.IntegrityError as error:
+            assert error.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
+            checked.rollback()
+        else:
+            raise AssertionError("orphan insert succeeded with enforcement enabled")
+        checked.execute(INSERT, ("j2", "r17"))
+        checked.commit()
+        assert checked.execute("SELECT id, report_id FROM jobs").fetchall() == [("j2", "r17")]
+        print("enforced connection rejected the orphan and accepted the valid reference")
+```
+
+[SQLite documents how to enable foreign-key enforcement on a connection](https://sqlite.org/foreignkeys.html#fk_enable). The unchecked insertion was rolled back in the fixture. A test that depends on foreign keys should create its connections through the same initialization path it is trying to verify. For another database engine, repeat the rejected and accepted cases with that engine's deployment settings.
 
 ## References
 
