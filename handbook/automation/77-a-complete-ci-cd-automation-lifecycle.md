@@ -425,13 +425,17 @@ def plan_deployment(
     )
 
 
+def verify_plan_environment(plan: DeploymentPlan, environment: Environment) -> None:
+    if environment.name != plan.environment:
+        raise PolicyError("plan names a different environment")
+
+
 def apply_deployment(
     plan: DeploymentPlan,
     environment: Environment,
     artifacts: Mapping[str, bytes],
 ) -> None:
-    if environment.name != plan.environment:
-        raise PolicyError("plan names a different environment")
+    verify_plan_environment(plan, environment)
     if environment.current_digest != plan.expected_current_digest:
         raise PolicyError("environment changed after planning")
 
@@ -451,6 +455,7 @@ def verify_deployment(
     environment: Environment,
     health_check: Callable[[], bool],
 ) -> None:
+    verify_plan_environment(plan, environment)
     if environment.current_digest != plan.target_digest:
         raise PolicyError("target digest is not currently deployed")
     if not health_check():
@@ -462,6 +467,7 @@ def rollback(
     environment: Environment,
     artifacts: Mapping[str, bytes],
 ) -> None:
+    verify_plan_environment(plan, environment)
     if environment.current_digest != plan.target_digest:
         raise PolicyError("refusing rollback from unexpected state")
     if plan.rollback_digest is None:
@@ -555,6 +561,49 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(PolicyError, "changed after planning"):
             apply_deployment(plan, staging, self.artifacts)
 
+    def test_plan_is_bound_to_its_environment_even_with_matching_digest(self) -> None:
+        staging = Environment("staging", self.previous_digest, [])
+        plan = plan_deployment(self.candidate, staging, initiator="release-bot")
+        production = Environment("production", self.candidate_digest, [])
+
+        def health_check() -> bool:
+            self.fail("health check ran against a different environment")
+
+        with self.assertRaisesRegex(PolicyError, "different environment"):
+            apply_deployment(plan, production, self.artifacts)
+        with self.assertRaisesRegex(PolicyError, "different environment"):
+            verify_deployment(plan, production, health_check)
+        with self.assertRaisesRegex(PolicyError, "different environment"):
+            rollback(plan, production, self.artifacts)
+
+        self.assertEqual(production.current_digest, self.candidate_digest)
+        self.assertEqual(production.history, [])
+
+    def test_corrupt_artifact_is_rejected_before_deployment(self) -> None:
+        staging = Environment("staging", self.previous_digest, [])
+        plan = plan_deployment(self.candidate, staging, initiator="release-bot")
+        stored = {**self.artifacts, self.candidate_digest: b"corrupt fixture"}
+
+        with self.assertRaisesRegex(PolicyError, "integrity verification"):
+            apply_deployment(plan, staging, stored)
+
+        self.assertEqual(staging.current_digest, self.previous_digest)
+        self.assertEqual(staging.history, [])
+
+    def test_rollback_leaves_a_newer_deployment_in_place(self) -> None:
+        staging = Environment("staging", self.previous_digest, [])
+        plan = plan_deployment(self.candidate, staging, initiator="release-bot")
+        apply_deployment(plan, staging, self.artifacts)
+        newer_digest = digest(b"application version 3\n")
+        staging.current_digest = newer_digest
+        staging.history.append(newer_digest)
+
+        with self.assertRaisesRegex(PolicyError, "unexpected state"):
+            rollback(plan, staging, self.artifacts)
+
+        self.assertEqual(staging.current_digest, newer_digest)
+        self.assertEqual(staging.history, [self.candidate_digest, newer_digest])
+
     def test_failed_health_check_rolls_back_recorded_digest(self) -> None:
         production = Environment("production", self.previous_digest, [])
         approved = replace(self.candidate, staging_verified=True)
@@ -587,7 +636,7 @@ Save it as `test_pipeline.py` in a disposable directory and run:
 python -m unittest -v test_pipeline.py
 ```
 
-The simulation never rebuilds during promotion. Every evidence item, plan, integrity check, deployment, and rollback names a digest. The expected-current-digest check prevents a stale plan from overwriting an environment changed by another run.
+The simulation promotes the existing artifact by digest. Verification and rollback also check the environment identity, since staging and production can legitimately hold the same artifact. An expected-current-digest check prevents a stale apply plan from overwriting an environment changed by another run.
 
 Real systems need durable, transactional release records and platform-specific deployment adapters. The example isolates the lifecycle invariants those adapters must preserve.
 
@@ -684,7 +733,17 @@ It removes rebuild drift, manual release reconstruction, overprivileged jobs, du
 
 ## Practical Observation
 
-Run the example and print the staging and production histories. Then substitute one evidence digest, change the environment after planning, corrupt the artifact bytes, and reuse the initiator as approver. Confirm each defect is rejected before or during the exact transition it violates.
+Run the example and trace the evidence through the tests. Use the successful staging and production test to identify what stayed identical between promotions. Then trace these rejected transitions and check the recorded state.
+
+| Observation | Expected decision |
+| --- | --- |
+| One check names a different artifact digest | Reject the candidate before planning. |
+| The requestor also approves production | Reject the production plan. |
+| The target blob fails its digest check | Reject apply and leave the environment unchanged. |
+| A staging plan is passed to a production adapter with the same digest | Reject apply, verification, and rollback before doing work. |
+| A newer deployment follows the plan's deployment | Refuse rollback and leave the newer digest in place. |
+
+For a release you are authorized to review, collect the artifact digest, environment identity, deployment record, and the evidence used for verification. Check that each observation names the same artifact and the intended environment when the release moves forward or rolls back.
 
 ## Looking Ahead
 

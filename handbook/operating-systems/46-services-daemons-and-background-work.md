@@ -47,11 +47,11 @@ Many Linux distributions use systemd. A service unit can declare the executable,
 ```bash
 systemctl status unit-name
 systemctl cat unit-name
-systemctl show unit-name
-journalctl -u unit-name --since today
+systemctl show unit-name --property=Type,ActiveState,SubState,MainPID,Result,ExecMainCode,ExecMainStatus
+journalctl -b -u unit-name -n 50 --no-pager
 ```
 
-`status` is a summary, not the full configuration. Unit files can have drop-ins and generated or vendor definitions; `systemctl cat` and `show` reveal different views. Journal access depends on permissions and retention.
+`status` summarizes service state. `cat` reads the unit files and drop-ins on disk. `show` queries properties of the manager's loaded unit, which can differ from files changed since the last reload. The journal command limits the view to the current boot and the last 50 entries for the selected unit. Journal access depends on permissions and retention.
 
 Do not run `enable`, `disable`, `start`, `stop`, `restart`, or `daemon-reload` while merely investigating. Enabling controls whether a unit participates in configured startup relationships; starting changes current runtime state. They are related but not synonyms.
 
@@ -91,7 +91,7 @@ Do not change startup type or account as an experiment. Account changes can brea
 
 ## 6. Running, ready, and healthy are not synonyms
 
-A manager may report a process as running as soon as creation succeeds. The application may still be loading, migrating data, or unable to reach a dependency. Define:
+A manager and its application can use different definitions of a successful start. With systemd, `Type=exec` waits for successful execution of the service binary, while `Type=notify` waits for the application to report `READY=1`. Windows services report `SERVICE_RUNNING` when they are initialized for service control requests. In each case, inspect the start contract and separately verify the work the application must serve.
 
 - **liveness:** the process exists or responds enough to avoid restart;
 - **readiness:** it can serve new work correctly;
@@ -187,6 +187,21 @@ It eliminates fragile login-session processes and shortens diagnosis by preservi
 
 Choose one noncritical installed service and use only read-only tools for your platform to record its manager, startup policy, current state, executable, identity, dependencies, and recent manager logs. Do not start, stop, enable, disable, or reconfigure it.
 
+On Windows, use the Event Log service to compare a service record with its hosting process. The final query checks which running services the manager associates with the same PID at the time of the lookup.
+
+```powershell
+$service = Get-CimInstance Win32_Service -Filter "Name='EventLog'" -ErrorAction Stop
+$service | Format-List Name, State, StartMode, StartName, ServiceType, ProcessId
+
+if ($service.State -eq 'Running' -and $service.ProcessId -gt 0) {
+    Get-Process -Id $service.ProcessId | Format-List Id, ProcessName, StartTime
+    Get-CimInstance Win32_Service -Filter "ProcessId=$($service.ProcessId) AND State='Running'" |
+        Format-Table Name, State, ServiceType
+}
+```
+
+`Share Process` describes a service that can run in a shared host. The final query can still return only one running service in that host. If the process is replaced during sampling, re-read the service record. If access to the process start time is restricted, record the missing observation and keep the service identity and captured timestamp with your notes.
+
 ## Looking Ahead
 
 Service managers participate in a larger startup sequence. Chapter 47 traces the handoff from firmware through kernel initialization, managed services, login, and shutdown.
@@ -194,6 +209,10 @@ Service managers participate in a larger startup sequence. Chapter 47 traces the
 ## References
 
 - [systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
+- [systemctl](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
+- [journalctl](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)
 - [Apple: Creating Launch Daemons and Agents](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
 - [Microsoft: Service Control Manager](https://learn.microsoft.com/en-us/windows/win32/services/service-control-manager)
+- [Microsoft: Service State Transitions](https://learn.microsoft.com/en-us/windows/win32/services/service-status-transitions)
+- [Microsoft: `Win32_Service` properties](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-service)
 - [Microsoft PowerShell: `Get-Service`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/get-service)
