@@ -187,6 +187,56 @@ CloudFormation `DeletionPolicy` controls what happens when a resource is removed
 
 Do not approve a binary plan file without a trustworthy human-readable rendering and digest. Do not approve a change set whose generated template differs from the reviewed synthesis.
 
+### Practice: review the old physical resource in a CloudFormation change set
+
+A small template edit can create a new physical resource or remove an existing one. Use `LogicalResourceId`, `Action`, `Replacement`, and `PolicyAction` in the change set. Locate the old physical resource, its data disposition, the dependent references that move, and the owner who will check the result. [CloudFormation ResourceChange fields](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ResourceChange.html).
+
+| Synthetic change | What to prove before approval |
+| --- | --- |
+| `Add OrdersDatabaseV2` and `Remove OrdersDatabase` | Treat this as two operations. Verify data copy or restore, consumer cutover, and the old resource's `DeletionPolicy`. A `Retain` policy can leave the old instance in the account outside the stack's management. |
+| `Modify OrdersDatabase`, `Replacement=True`, `PolicyAction=ReplaceAndRetain` | Confirm what starts with the new physical ID and how its data arrives. Check `UpdateReplacePolicy` for the old instance and record who owns the retained resource and its cost. |
+| `Modify OrdersDatabase`, `Replacement=Conditional` | Treat replacement as possible. Review the property that requires recreation, the evaluated input, and the restore and rollback plan before running the change set. |
+
+[CloudFormation DeletionPolicy](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html) · [CloudFormation UpdateReplacePolicy](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-updatereplacepolicy.html).
+
+Make the review exercise executable against the synthetic resource records:
+
+```python
+import unittest
+
+
+def needs_data_review(changes, stateful_resources):
+    return {
+        row["LogicalResourceId"]
+        for row in changes
+        if row["LogicalResourceId"] in stateful_resources
+        and (
+            row["Action"] == "Remove"
+            or (row["Action"] == "Modify" and row.get("Replacement") != "False")
+        )
+    }
+
+
+class ChangeSetReviewTests(unittest.TestCase):
+    def test_rename_is_a_removal_even_when_old_data_is_retained(self):
+        changes = [
+            {"LogicalResourceId": "OrdersDatabaseV2", "Action": "Add"},
+            {"LogicalResourceId": "OrdersDatabase", "Action": "Remove", "PolicyAction": "Retain"},
+        ]
+        self.assertEqual(needs_data_review(changes, {"OrdersDatabase"}), {"OrdersDatabase"})
+
+    def test_conditional_replacement_requires_review(self):
+        changes = [
+            {"LogicalResourceId": "OrdersDatabase", "Action": "Modify", "Replacement": "Conditional"},
+            {"LogicalResourceId": "ReportsDatabase", "Action": "Modify", "Replacement": "False"},
+        ]
+        self.assertEqual(
+            needs_data_review(changes, {"OrdersDatabase", "ReportsDatabase"}), {"OrdersDatabase"}
+        )
+```
+
+Save as `test_change_set_review.py` and run `python -m unittest -v test_change_set_review.py`. The exercise flags identity and disposition risks in a limited set of reported operations. Review all change-set pages and nested stacks, then verify recovered data and the new application path separately. A retained resource or snapshot is evidence about disposition. The restore test supplies the recovery evidence.
+
 ## 10. Bind approval to an immutable plan
 
 The safe unit of approval is not “run the pipeline.” It is a particular plan for a particular source revision, dependency set, artifact digest, account, Region, and observed environment revision.
