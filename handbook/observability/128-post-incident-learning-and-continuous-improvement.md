@@ -357,6 +357,20 @@ Track review health over time: action age, verification rate, repeated mechanism
 
 A recurrence after action completion is not proof that reviews are useless. It is evidence to inspect the action's scope, mechanism, adoption, and verification.
 
+### Practice: decide whether the retry action can close
+
+An incident review assigns the API owner a containment action for post-timeout retries. Its rehearsal must use 1,000 scheduled writes, start at least 990, keep retries at or below 100, and deliver at least 980 successful writes by their deadlines. Define success as a committed write observed at the caller boundary. These are local acceptance criteria for the action, with the same dependency delay, input distribution, and measurement window for each variant.
+
+| Rehearsal | Scheduled writes | Started writes | On-time successful writes | Retry attempts |
+| --- | ---: | ---: | ---: | ---: |
+| Original policy | 1,000 | 1,000 | 850 | 240 |
+| Candidate, generator limited | 1,000 | 750 | 745 | 45 |
+| Candidate, generator sized for the test | 1,000 | 1,000 | 985 | 90 |
+
+Decide which run can support the closeout and what should be recorded separately. The limited run meets the retry ceiling while missing both the start and success requirements. Several intended requests never reached the service. The sized run meets all three thresholds in this rehearsal. Attach the exact revisions, test configuration, measurement window, and counters so a reviewer can confirm equivalent workload and fault conditions.
+
+Use the run to verify the control under the tested conditions. Follow the deployment separately if the action includes adoption in every production cell. Give the rollout verifier a concrete check, such as confirming the retry policy version and matching delivered-write and retry measures in each intended cell. If monitoring shows a new failure class or missing traffic evidence, reopen the action with that scope recorded. [Google SRE's postmortem guidance](https://sre.google/workbook/postmortem-culture/#concrete-action-items) describes a verifiable end state for an action. See [Chapter 126](126-load-testing-capacity-planning-and-failure-injection.md) for accounting for unsent workload.
+
 ## 19. Maintain knowledge as the system evolves
 
 Update architecture diagrams, ownership, runbooks, alerts, tests, capacity models, failure scenarios, risk records, onboarding, and the handbook when the review changes understanding.
