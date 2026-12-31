@@ -140,6 +140,21 @@ The PR's `headRefOid` and `mergeCommit.oid` differ. The first identifies the las
 
 While the PR's website preview is available, inspect the `source_revision` in its `site-build.json`. It identifies the temporary merge commit actually checked out by the PR job. Keep that revision with the check result when you need to compare what CI built with what eventually landed.
 
+### Practice: carry one behavior from the diff to a caller
+
+A pull request changes how a configuration helper selects a retry limit. The new fixture shows zero remaining zero and a missing value using the default. Before approving the caller's behavior, trace where the returned limit controls retries.
+
+| Question | Evidence to inspect |
+| --- | --- |
+| Which value changed? | The failing zero case before the fix and the same test passing for the exact reviewed snapshot |
+| What does that value control? | A caller that attempts the operation once, then permits up to the selected number of additional attempts |
+| What else could change? | Omitted and positive limits, validation of the supported input types, and any caller that treats zero as an unset sentinel |
+| How can another reviewer repeat it? | The fixture, runtime, revision, and focused check command in the review record |
+
+The helper's test can pass while a caller still interprets zero as unset. Rehearse the failing downstream case by giving the caller an operation that fails on its initial attempt. A review comment can ask for the check directly. “The helper fixture preserves zero. Please show that this caller attempts the operation once and records no retries with an explicit zero limit.”
+
+Follow [automation testing](../automation/73-testing-linting-and-type-checking-automation.md) to choose the smallest caller-level check for that behavior. If other callers depend on the old interpretation, describe their compatibility needs before deciding how widely to apply the change.
+
 ## Looking Ahead
 
 Review often overlaps with another task. Chapter 35 shows how to keep parallel working states separate without turning a stash into a long-term storage system.
