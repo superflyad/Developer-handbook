@@ -176,6 +176,47 @@ Use bounded application pools, acquisition timeouts, idle eviction, connection l
 
 RDS Proxy can pool and multiplex compatible workloads, absorb some connection churn, and help clients through topology changes. It does not make transactions stateless, remove database limits, or repair slow SQL. Session state and some operations can pin a client to a backend connection.
 
+### Practice: keep both release generations inside the writer's connection budget
+
+The writer allows 120 sessions in this fixture. Keep eight for engine reservations and twelve for incident or administrative work, leaving 100 for the application workload. An API replica can hold eight database connections. Compare steady traffic with a rollout that overlaps six old and six new replicas while a migration uses eight connections.
+
+```python
+from dataclasses import dataclass
+import unittest
+
+
+@dataclass(frozen=True)
+class Pool:
+    processes: int
+    connections_per_process: int
+
+
+def remaining_capacity(application_limit: int, pools: tuple[Pool, ...]) -> int:
+    if application_limit < 0:
+        raise ValueError("application capacity must be nonnegative")
+    if any(pool.processes < 0 or pool.connections_per_process < 0 for pool in pools):
+        raise ValueError("pool counts must be nonnegative")
+    return application_limit - sum(
+        pool.processes * pool.connections_per_process for pool in pools
+    )
+
+
+class WriterBudgetTests(unittest.TestCase):
+    def test_overlap_and_migration_can_exhaust_a_healthy_steady_state(self):
+        api = Pool(processes=6, connections_per_process=8)
+        migration = Pool(processes=1, connections_per_process=8)
+        self.assertEqual(remaining_capacity(100, (api, migration)), 44)
+        self.assertEqual(remaining_capacity(100, (api, api, migration)), -4)
+
+    def test_capping_the_second_generation_leaves_capacity(self):
+        old = Pool(processes=6, connections_per_process=8)
+        new = Pool(processes=5, connections_per_process=8)
+        migration = Pool(processes=1, connections_per_process=8)
+        self.assertEqual(remaining_capacity(100, (old, new, migration)), 4)
+```
+
+Save as `test_writer_budget.py` and run `python -m unittest -v test_writer_budget.py`. Count each process that owns a pool, including rollout overlap and jobs. Compare the estimate with the safe capacity of the writer that could be promoted. For RDS Proxy, inspect the target's observed `MaxDatabaseConnectionsAllowed` and connection borrow latency. The proxy reserves some internal connections, so the observed limit can be below the configured percentage of the database limit. Test session pinning and reconnect bursts separately. [PostgreSQL connection settings](https://www.postgresql.org/docs/current/runtime-config-connection.html) · [RDS Proxy connection settings](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-proxy-connections.html).
+
 ## 13. Transactions need uncertainty-aware retries
 
 A connection failure near `COMMIT` can leave the client unsure whether the transaction committed. Blindly rerunning a charge, message, or inventory decrement can duplicate business effects.
