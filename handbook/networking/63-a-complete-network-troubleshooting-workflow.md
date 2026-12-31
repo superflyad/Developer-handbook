@@ -299,6 +299,62 @@ Use the [loopback HTTP exercise in Chapter 50](50-a-packets-journey-through-the-
 
 Use the same fields for an authorized service incident. Include the affected and working controls, keep observations separate from causal claims, and stop when the evidence identifies the owner and the next observation.
 
+### Practice: isolate HTTP authority on one connection
+
+A client reaches a service and receives HTTP `421`. Which observation would distinguish incorrect application routing from failure to establish a connection? This fixture uses one local HTTP/1.1 connection and sends two requests for the same path. It changes only the request authority. Run it with Python 3.11 or later.
+
+```python
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+
+observed = []
+
+
+class Origin(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        authority = self.headers.get("Host")
+        observed.append((self.client_address, authority))
+        valid = authority == f"reports.example.test:{self.server.server_port}"
+        status, body = (200, b"report ready") if valid else (421, b"wrong origin")
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        pass
+
+
+with ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server:
+    worker = Thread(target=server.serve_forever)
+    worker.start()
+    client = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    statuses = []
+    try:
+        client.connect()
+        connected_socket = client.sock
+        for name in ("other.example.test", "reports.example.test"):
+            client.request("GET", "/report", headers={"Host": f"{name}:{server.server_port}"})
+            response = client.getresponse()
+            response.read()
+            statuses.append(response.status)
+            assert client.sock is connected_socket
+    finally:
+        client.close()
+        server.shutdown()
+        worker.join()
+
+assert statuses == [421, 200]
+assert len(observed) == 2 and observed[0][0] == observed[1][0]
+for record, status in zip(observed, statuses):
+    print(record[1], status)
+```
+
+[RFC 9110 defines HTTP 421 for a server that rejects the target origin or connection context](https://www.rfc-editor.org/rfc/rfc9110.html#name-421-misdirected-request). Receiving both responses from the same peer connection identifies the authority decision in this fixture. A live [proxy and traffic investigation](62-firewalls-nat-proxies-and-traffic-distribution.md) should record the request authority, where TLS terminates when present, and which component produced the status. This loopback fixture keeps DNS, TLS, and intermediaries outside the experiment.
+
 ## Looking Ahead
 
 Part V replaced “the network” with explicit protocols, endpoints, paths, and evidence. Part VI begins by deciding which stable, understood manual workflows deserve automation, and which still require human judgment.
