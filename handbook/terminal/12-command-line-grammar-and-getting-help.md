@@ -339,6 +339,33 @@ The shell preserves the quoted filename as one argument in all three calls. In t
 
 Commands operate relative to a location and on pathnames. Chapter 13 makes working directories and path resolution predictable before Part II begins changing filesystem state.
 
+### Practice: save the status from the command you are investigating
+
+A native command returns seven. You run a successful diagnostic before recording its status. Inspect which result each shell reports, then keep the original value next to the command and output you observed. The fixture needs Python 3.
+
+In Bash, run the failing command in a conditional context so the shell can capture the status.
+
+```bash
+saved_status=0
+python -c 'raise SystemExit(7)' || saved_status=$?
+true
+printf 'native exit %s; most recent status %s\n' "$saved_status" "$?"
+```
+
+In a fresh PowerShell 7 session without a profile, capture both native and shell status. Then run a PowerShell cmdlet.
+
+```powershell
+python -c 'raise SystemExit(7)'
+$nativeSucceeded = $?
+$nativeExit = $LASTEXITCODE
+Get-Item . | Out-Null
+$diagnosticSucceeded = $?
+"native exit $nativeExit; native success $nativeSucceeded"
+"diagnostic success $diagnosticSucceeded; last native exit $LASTEXITCODE"
+```
+
+[Bash documents `$?` as the most recent foreground pipeline's exit status](https://www.gnu.org/software/bash/manual/html_node/Special-Parameters.html). [PowerShell documents `$?` and `$LASTEXITCODE` separately](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_automatic_variables#lastexitcode). Here the Bash diagnostic succeeds with zero, while PowerShell records a successful cmdlet and still reports the last native exit as seven. A later native command can change that native value. Record the exit when you run the command you intend to diagnose.
+
 ## References
 
 - [POSIX.1-2024: utility conventions](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html)
