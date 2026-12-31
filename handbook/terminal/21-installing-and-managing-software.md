@@ -32,7 +32,7 @@ installation or removal actions
 source and integrity information
 ```
 
-The package database records installed state. A repository publishes available packages and metadata. The package manager resolves a requested change into a transaction over that state.
+The package database records installed state. A repository publishes available packages and metadata. The package manager resolves a requested change into a plan over that state. Applying the plan can run package scripts and change state outside the package database. Check the manager's recovery behavior before assuming a failed operation can be rolled back as a unit.
 
 This coordination is the main advantage over manually copying a binary into a shared directory.
 
@@ -40,7 +40,7 @@ This coordination is the main advantage over manually copying a binary into a sh
 
 Adding a repository changes who may supply software under the package identities it covers. Transport encryption protects a connection, while signatures and trusted keys help verify that repository metadata or artifacts come through an accepted trust chain.
 
-A valid signature does not prove that software is benevolent or high quality. It proves a relationship to a trusted signing identity under the system's verification rules.
+In Debian's APT trust model, APT verifies signed repository release metadata and checks package contents against the repository's published hashes. On supported APT versions, a source-specific `Signed-By` setting restricts which keys can authenticate that repository. Package selection is a separate question. Check the candidate version and its origin with `apt-cache policy package-name` before installing or upgrading. See [APT archive authentication](https://manpages.debian.org/trixie/apt/apt-secure.8.en.html) and [apt-cache](https://manpages.debian.org/trixie/apt/apt-cache.8.en.html).
 
 Before adding a third-party source, ask:
 
@@ -60,7 +60,7 @@ apt list --upgradable
 sudo apt upgrade
 ```
 
-`apt update` refreshes knowledge of available packages. It does not itself install the available upgrades. `apt upgrade` computes and applies a package change according to APT policy.
+`apt update` refreshes the local package indexes. `apt list --upgradable` lists candidates, and `apt upgrade` applies an upgrade plan according to APT policy. Review the plan before accepting it. See the [APT command manual](https://manpages.debian.org/trixie/apt/apt.8.en.html).
 
 An operating-system release upgrade is a larger procedure with separate tooling, compatibility review, backups, and often a required reboot. Do not infer distribution lifecycle from the shared word “upgrade.”
 
@@ -71,7 +71,8 @@ A responsible workflow observes before mutation:
 ```bash
 apt search ripgrep
 apt show ripgrep
-sudo apt install ripgrep
+apt-cache policy ripgrep
+apt-get --simulate install ripgrep
 ```
 
 On Fedora-family systems, the equivalent workflow commonly uses:
@@ -82,7 +83,7 @@ dnf info ripgrep
 sudo dnf install ripgrep
 ```
 
-Inspect the proposed transaction before confirming. Package names, repositories, available versions, and commands vary by distribution and release.
+APT's simulation reports the proposed actions without making the package change. A plan based on cached indexes and a nonprivileged view can differ from a later elevated run, so review the actual proposal too. On a Debian-family system, install with `sudo apt install ripgrep` once that proposal fits the intended change. Package names and available versions are distribution-specific. See [apt-get](https://manpages.debian.org/trixie/apt/apt-get.8.en.html) and [DNF5 info](https://dnf5.readthedocs.io/en/stable/commands/info.8.html).
 
 ## 6. Installation scope changes authority and ownership
 
@@ -103,22 +104,22 @@ brew outdated
 brew upgrade
 ```
 
-`brew update` refreshes Homebrew and package definitions; `brew upgrade` updates installed formulae or casks according to its rules.
+`brew update` refreshes Homebrew and package definitions. With no package argument, `brew upgrade` can upgrade multiple installed formulae and casks. Use `brew outdated` to review candidates. A named upgrade narrows the request, and dependencies may still change.
 
-Pinning can defer upgrades, but it can also withhold security fixes or conflict with dependent packages. Treat pins as explicit temporary policy with an owner and review date.
+A pinned formula can withhold fixes or block dependency upgrades. Record the reason for the pin and when to revisit it. See the [Homebrew command manual](https://docs.brew.sh/Manpage).
 
 ## 8. Windows package management follows the same questions
 
 WinGet exposes sources and package identities through commands such as:
 
 ```powershell
-winget search --id Git.Git
-winget show --id Git.Git -e
-winget install --id Git.Git -e --source winget
+winget search --id Git.Git --exact --source winget
+winget show --id Git.Git --exact --source winget
+winget install --id Git.Git --exact --source winget
 winget upgrade
 ```
 
-Exact identifiers and source selection reduce ambiguity. Individual installers can still request elevation and have their own behavior.
+Exact identifiers and source selection reduce ambiguity. Individual installers can still request elevation and manage their own changes. `winget upgrade` with no package arguments lists available upgrades. `winget upgrade --all` requests an upgrade of all eligible installed packages. See [WinGet](https://learn.microsoft.com/en-us/windows/package-manager/winget/) and the [upgrade command](https://learn.microsoft.com/en-us/windows/package-manager/winget/upgrade).
 
 The transferable model remains source, identity, version, authority, transaction, and lifecycle.
 
@@ -185,7 +186,7 @@ tool --version
 Then ask the responsible manager:
 
 ```bash
-apt list --installed 2>/dev/null
+apt list --installed
 dnf list installed
 brew list --versions
 winget list
@@ -283,7 +284,7 @@ These commands are orientation points, not interchangeable production runbooks. 
 
 ## Core Computer Science Concept
 
-Package management is **dependency resolution plus transactional state management under a trust policy**.
+Package management combines **dependency resolution, installed-state tracking, and trust policy**.
 
 A requested package implies a graph of constraints. The manager attempts to choose versions and actions that produce a consistent installed state.
 
@@ -342,7 +343,27 @@ Choose one installed development tool and answer without changing the system:
 5. Would an update require elevation or restart anything?
 6. Which user data or configuration would remain after removal?
 
-Use `command -v`, the tool's version interface, and your platform manager's read-only inspection commands as evidence.
+For example, compare an installed Git on Windows with the matching package available from the WinGet community source.
+
+```powershell
+Get-Command git -All | Select-Object CommandType, Source
+git --version
+winget list --id Git.Git --exact --source winget
+winget show --id Git.Git --exact --source winget
+```
+
+`Get-Command` shows what PowerShell can resolve. `git --version` reports the executable that actually ran. WinGet shows its corresponding installed record and the package available from that source. If the executable and manager records disagree, inspect which copy the shell resolves before choosing an update path. Leave the system as it is while comparing the evidence.
+
+## References
+
+- [Debian APT command manual](https://manpages.debian.org/trixie/apt/apt.8.en.html)
+- [Debian APT archive authentication](https://manpages.debian.org/trixie/apt/apt-secure.8.en.html)
+- [Debian apt-cache](https://manpages.debian.org/trixie/apt/apt-cache.8.en.html)
+- [Debian apt-get](https://manpages.debian.org/trixie/apt/apt-get.8.en.html)
+- [DNF5 info](https://dnf5.readthedocs.io/en/stable/commands/info.8.html)
+- [Homebrew command manual](https://docs.brew.sh/Manpage)
+- [Microsoft WinGet](https://learn.microsoft.com/en-us/windows/package-manager/winget/)
+- [WinGet upgrade](https://learn.microsoft.com/en-us/windows/package-manager/winget/upgrade)
 
 ## Looking Ahead
 
