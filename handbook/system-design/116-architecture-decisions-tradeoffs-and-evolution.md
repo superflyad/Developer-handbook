@@ -554,6 +554,46 @@ Select one dependency that would be painful to replace. Find the accepted decisi
 
 Chapter 117 integrates the complete Part IX method into one system design review: requirements, estimates, interfaces, data, consistency, asynchronous work, resilience, security, operations, cost, decisions, risks, and staged validation.
 
+### Practice: measure the data condition for an older fallback
+
+An older worker interprets an explicit zero retry limit as the default. A candidate release saved zero for some jobs. Before choosing an older worker as a fallback, identify which configured cohorts have incompatible records.
+
+```python
+import sqlite3
+from contextlib import closing
+
+with closing(sqlite3.connect(":memory:")) as database:
+    database.executescript(
+        """
+        CREATE TABLE cohorts (name TEXT PRIMARY KEY);
+        CREATE TABLE jobs (id TEXT PRIMARY KEY, cohort TEXT, retry_limit INTEGER);
+        INSERT INTO cohorts VALUES ('alpha'), ('beta'), ('quiet');
+        INSERT INTO jobs VALUES ('a1', 'alpha', 0), ('a2', 'alpha', 2),
+                                ('b1', 'beta', NULL), ('b2', 'beta', 2);
+        """
+    )
+    summary = database.execute(
+        """
+        SELECT cohorts.name, COUNT(jobs.id),
+               SUM(CASE WHEN jobs.retry_limit = 0 THEN 1 ELSE 0 END)
+        FROM cohorts
+        LEFT JOIN jobs ON jobs.cohort = cohorts.name
+        GROUP BY cohorts.name ORDER BY cohorts.name
+        """
+    ).fetchall()
+    assert summary == [("alpha", 2, 1), ("beta", 2, 0), ("quiet", 0, 0)]
+    for cohort, jobs, incompatible in summary:
+        if jobs == 0:
+            decision = "need cohort evidence"
+        elif incompatible:
+            decision = "requires a zero-aware fallback"
+        else:
+            decision = "no incompatible records observed"
+        print(cohort, jobs, incompatible, decision)
+```
+
+[SQLite documents why `COUNT(X)` omits null values](https://sqlite.org/lang_aggfunc.html#countX). Counting job identifiers preserves the distinction between a missing job and a job whose limit uses the default. The decision is based on this query's scope. For real recovery, reconcile the queried cohorts and possible writers with the rollout record. Use [interface compatibility](107-interfaces-contracts-and-evolution.md) to check which values each fallback can actually read.
+
 ## References
 
 - [AWS Prescriptive Guidance: Architectural decision record process](https://docs.aws.amazon.com/prescriptive-guidance/latest/architectural-decision-records/adr-process.html)
