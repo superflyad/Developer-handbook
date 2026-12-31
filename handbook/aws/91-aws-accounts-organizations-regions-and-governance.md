@@ -218,7 +218,9 @@ The cheapest compute price does not prove the lowest system cost. Data transfer,
 
 Some AWS Regions are enabled by default; opt-in Regions must be enabled before use. Enabling or disabling a Region is an asynchronous account operation and can take time while AWS prepares underlying services and distributes identity resources.
 
-Maintain an approved-Region set and reconcile actual account status against it. Region restriction can reduce accidental deployment and monitoring gaps, but it must account for:
+Track account enablement and workload permissions separately. Default Regions stay enabled at the account level. For deployment governance, compare the approved Region set with observed authorization for the actual role and actions, including any policy exceptions. An opt-in Region also needs to reach the enabled state before deployment. [AWS Account Management Region considerations](https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-regions.html) · [AWS Organizations service control policies](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html).
+
+Region restrictions need to account for:
 
 - global services and their control endpoints;
 - services whose resources are not Regional;
@@ -449,7 +451,7 @@ Save as `test_governance_plan.py`:
 ```python
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 import unittest
 
@@ -478,6 +480,7 @@ class Account:
     owner: str
     cost_owner: str
     enabled_regions: frozenset[str]
+    permitted_deployment_regions: frozenset[str]
     quota_reviewed_regions: frozenset[str]
     monthly_budget: int
     workloads: tuple[Workload, ...] = ()
@@ -487,10 +490,13 @@ class Account:
             raise ValueError(f"{self.name} lacks accountable owners")
         if self.monthly_budget <= 0:
             raise ValueError(f"{self.name} lacks a positive budget")
-        unapproved = self.enabled_regions - approved_regions
+        unapproved = self.permitted_deployment_regions - approved_regions
         if unapproved:
-            raise ValueError(f"{self.name} enables unapproved Regions: {unapproved}")
-        missing_reviews = self.enabled_regions - self.quota_reviewed_regions
+            raise ValueError(f"{self.name} permits deployment in unapproved Regions: {sorted(unapproved)}")
+        unavailable = self.permitted_deployment_regions - self.enabled_regions
+        if unavailable:
+            raise ValueError(f"{self.name} cannot deploy in Regions without observed enablement: {sorted(unavailable)}")
+        missing_reviews = self.permitted_deployment_regions - self.quota_reviewed_regions
         if missing_reviews:
             raise ValueError(f"{self.name} lacks quota review: {missing_reviews}")
         environments = {workload.environment for workload in self.workloads}
@@ -591,6 +597,8 @@ TODAY = date(2026, 11, 1)
 
 def complete_plan() -> GovernancePlan:
     regions = frozenset({"us-east-2", "us-west-2"})
+    enabled = regions | {"us-east-1"}
+    emergency_region = frozenset({"us-east-2"})
     return GovernancePlan(
         accounts=(
             Account(
@@ -599,7 +607,8 @@ def complete_plan() -> GovernancePlan:
                 ou="root",
                 owner="cloud-governance",
                 cost_owner="finance-platform",
-                enabled_regions=regions,
+                enabled_regions=enabled,
+                permitted_deployment_regions=regions,
                 quota_reviewed_regions=regions,
                 monthly_budget=500,
             ),
@@ -609,7 +618,8 @@ def complete_plan() -> GovernancePlan:
                 ou="Policy-Staging",
                 owner="cloud-governance",
                 cost_owner="platform-engineering",
-                enabled_regions=regions,
+                enabled_regions=enabled,
+                permitted_deployment_regions=regions,
                 quota_reviewed_regions=regions,
                 monthly_budget=100,
             ),
@@ -619,7 +629,8 @@ def complete_plan() -> GovernancePlan:
                 ou="Workloads-Prod",
                 owner="payments-on-call",
                 cost_owner="payments-product",
-                enabled_regions=regions,
+                enabled_regions=enabled,
+                permitted_deployment_regions=regions,
                 quota_reviewed_regions=regions,
                 monthly_budget=10000,
                 workloads=(Workload("payments", "production", 3),),
@@ -630,8 +641,9 @@ def complete_plan() -> GovernancePlan:
                 ou="Security",
                 owner="security-operations",
                 cost_owner="security-platform",
-                enabled_regions=frozenset({"us-east-2"}),
-                quota_reviewed_regions=frozenset({"us-east-2"}),
+                enabled_regions=enabled,
+                permitted_deployment_regions=emergency_region,
+                quota_reviewed_regions=emergency_region,
                 monthly_budget=100,
             ),
         ),
@@ -671,71 +683,40 @@ class GovernancePlanTests(unittest.TestCase):
 
     def test_management_account_rejects_workloads(self) -> None:
         plan = complete_plan()
-        accounts = list(plan.accounts)
-        account = accounts[0]
-        accounts[0] = Account(
-            name=account.name,
-            kind=account.kind,
-            ou=account.ou,
-            owner=account.owner,
-            cost_owner=account.cost_owner,
-            enabled_regions=account.enabled_regions,
-            quota_reviewed_regions=account.quota_reviewed_regions,
-            monthly_budget=account.monthly_budget,
-            workloads=(Workload("convenient-app", "production", 2),),
-        )
-        broken = GovernancePlan(
-            accounts=tuple(accounts),
-            region_decisions=plan.region_decisions,
-            required_tags=plan.required_tags,
-            management_account=plan.management_account,
-            emergency_path=plan.emergency_path,
-        )
+        management, *members = plan.accounts
+        management = replace(management, workloads=(Workload("convenient-app", "production", 2),))
         with self.assertRaisesRegex(ValueError, "contains workloads"):
-            broken.validate(TODAY)
+            replace(plan, accounts=(management, *members)).validate(TODAY)
 
-    def test_unapproved_region_is_rejected(self) -> None:
+    def test_enabled_default_region_does_not_need_deployment_permission(self) -> None:
         plan = complete_plan()
-        accounts = list(plan.accounts)
-        account = accounts[2]
-        accounts[2] = Account(
-            name=account.name,
-            kind=account.kind,
-            ou=account.ou,
-            owner=account.owner,
-            cost_owner=account.cost_owner,
-            enabled_regions=account.enabled_regions | {"eu-west-1"},
-            quota_reviewed_regions=account.quota_reviewed_regions | {"eu-west-1"},
-            monthly_budget=account.monthly_budget,
-            workloads=account.workloads,
-        )
-        broken = GovernancePlan(
-            accounts=tuple(accounts),
-            region_decisions=plan.region_decisions,
-            required_tags=plan.required_tags,
-            management_account=plan.management_account,
-            emergency_path=plan.emergency_path,
+        for account in plan.accounts:
+            self.assertIn("us-east-1", account.enabled_regions)
+            self.assertNotIn("us-east-1", account.permitted_deployment_regions)
+        plan.validate(TODAY)
+
+    def test_permission_in_an_unapproved_region_is_rejected(self) -> None:
+        plan = complete_plan()
+        management, staging, workload, emergency = plan.accounts
+        workload = replace(
+            workload,
+            permitted_deployment_regions=workload.permitted_deployment_regions | {"us-east-1"},
         )
         with self.assertRaisesRegex(ValueError, "unapproved Regions"):
-            broken.validate(TODAY)
+            replace(plan, accounts=(management, staging, workload, emergency)).validate(TODAY)
+
+    def test_deployment_cannot_rely_on_an_unavailable_region(self) -> None:
+        plan = complete_plan()
+        management, staging, workload, emergency = plan.accounts
+        workload = replace(workload, enabled_regions=workload.enabled_regions - {"us-west-2"})
+        with self.assertRaisesRegex(ValueError, "without observed enablement"):
+            replace(plan, accounts=(management, staging, workload, emergency)).validate(TODAY)
 
     def test_stale_emergency_test_is_rejected(self) -> None:
         plan = complete_plan()
-        broken = GovernancePlan(
-            accounts=plan.accounts,
-            region_decisions=plan.region_decisions,
-            required_tags=plan.required_tags,
-            management_account=plan.management_account,
-            emergency_path=EmergencyPath(
-                account=plan.emergency_path.account,
-                independent_failure=plan.emergency_path.independent_failure,
-                activation_owner=plan.emergency_path.activation_owner,
-                target_role=plan.emergency_path.target_role,
-                last_tested=TODAY - timedelta(days=120),
-            ),
-        )
+        emergency = replace(plan.emergency_path, last_tested=TODAY - timedelta(days=120))
         with self.assertRaisesRegex(ValueError, "stale"):
-            broken.validate(TODAY)
+            replace(plan, emergency_path=emergency).validate(TODAY)
 
 
 if __name__ == "__main__":
@@ -748,7 +729,7 @@ Run it:
 python -m unittest -v test_governance_plan.py
 ```
 
-The fixed date makes the example deterministic. In a real control, inject the current date, load account and Region state from read-only inventory, and compare the declared plan with deployed evidence. Do not let the validator modify an organization.
+Predict what changes when `us-east-1` stays enabled but appears in the workload's permitted deployment set. The fixture records selected Regions and represents an observed policy decision as a set. In a real review, inject the current date, collect enablement from read-only account inventory, and check permission against the deployment role and actions. Keep policy changes in a separate reviewed workflow.
 
 ## 26. Review an account and Region proposal
 
