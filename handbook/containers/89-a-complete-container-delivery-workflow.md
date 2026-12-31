@@ -990,6 +990,60 @@ It prevents duplicate rebuilds, untraceable tags, unsafe emergency privilege, un
 
 Run the application and release-packet tests locally. On an approved disposable engine, perform candidate build, scan, Compose validation, loopback acceptance, replacement, and cleanup with unique names. Use a local registry or isolated private repository for attestation tests; do not push this example to a public namespace. Record every artifact identity and every unexecuted platform-specific gate honestly.
 
+### Practice: prove the release target includes its test stage
+
+A test stage appears in the Dockerfile. Does the release target depend on it? This fixture starts with an empty payload that would fail the test stage. Run it on a disposable Linux Docker host with Buildx and Python 3.11 or later. The lab may pull the BusyBox base and exports local files.
+
+```python
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+DOCKERFILE = """
+FROM busybox:1.37.0 AS verified
+COPY payload.txt /payload.txt
+RUN test -s /payload.txt
+
+FROM scratch AS unchecked
+COPY payload.txt /payload.txt
+
+FROM scratch AS checked
+COPY --from=verified /payload.txt /payload.txt
+"""
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    context = root / "context"
+    context.mkdir()
+    (context / "Dockerfile").write_text(DOCKERFILE, encoding="utf-8")
+    payload = context / "payload.txt"
+    payload.write_bytes(b"")
+
+    def build(target, output):
+        return subprocess.run(
+            ["docker", "buildx", "build", "--no-cache", "--progress=plain", "--network=none",
+             "--target", target, "--output", f"type=local,dest={output}", str(context)],
+            capture_output=True, text=True, timeout=120,
+        )
+
+    first = build("unchecked", root / "unchecked")
+    assert first.returncode == 0, first.stderr
+    assert (root / "unchecked" / "payload.txt").read_bytes() == b""
+
+    rejected = build("checked", root / "rejected")
+    assert rejected.returncode != 0 and "test -s /payload.txt" in rejected.stderr, rejected.stderr
+    assert "exit code: 1" in rejected.stderr, rejected.stderr
+    assert not (root / "rejected" / "payload.txt").exists()
+
+    payload.write_bytes(b"verified content\n")
+    repaired = build("checked", root / "repaired")
+    assert repaired.returncode == 0, repaired.stderr
+    assert (root / "repaired" / "payload.txt").read_bytes() == b"verified content\n"
+    print("unchecked exported empty, checked rejected empty, checked exported valid")
+```
+
+[Docker describes how BuildKit follows stage dependencies](https://docs.docker.com/build/building/multi-stage/#differences-between-legacy-builder-and-buildkit). The `COPY --from=verified` instruction creates the dependency in this fixture. Apply the same check to a real [CI publication workflow](../automation/77-a-complete-ci-cd-automation-lifecycle.md). Identify which test covers the shipped target and which observed failure would block publication. Keep that evidence with the candidate built for release.
+
 ## Looking Ahead
 
 Container delivery makes infrastructure portable, but cloud platforms add accounts, regions, metered APIs, managed services, quotas, and a shared-responsibility boundary. Chapter 90 begins Part VIII by showing what changes, and what remains an engineering obligation, when infrastructure becomes an on-demand service.
