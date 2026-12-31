@@ -316,6 +316,15 @@ The website build also generates `llms.txt` from that navigation. It points to t
 
 Changes pushed to `main` validate Markdown, build both publication paths, and deploy the website through GitHub Pages. Version tags invoke the release workflow, which rebuilds the five downloadable formats, records checksums, and attaches permanent artifacts to the corresponding GitHub Release.
 
+Verify the actual downloads after a release appears on GitHub. With the release tag fetched locally, download the assets into a fresh directory and check them against the tag.
+
+```bash
+gh release download v1.1.0 --dir build/verify-v1.1.0
+python scripts/check_release.py v1.1.0 build/verify-v1.1.0
+```
+
+The checker verifies five downloadable formats, the published checksum list, the manifest revision and date, and the recorded source files at the tag. Use the published website deployment separately to verify the live reading edition.
+
 Generated files live under ignored `build/`; Markdown remains the only authored content source. Website and publication builds must be reproducible from a clean checkout.
 
 ## Versioning
