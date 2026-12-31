@@ -31,6 +31,9 @@ jobs:
       - name: Run selected Bash exercises on Linux
         run: python3 scripts/check_bash_examples.py
 
+      - name: Run selected Bash and PowerShell argument exercises
+        run: python3 scripts/check_native_arguments.py
+
   build-site:
     name: Build searchable website
     needs: validate
