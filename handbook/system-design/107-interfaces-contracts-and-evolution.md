@@ -112,6 +112,96 @@ invariants:
 
 Define what “success” acknowledges. Does it mean validation passed, work was queued, state committed, replicas observed it, or downstream effects completed? A `202 Accepted` response should identify how progress and terminal failure can be observed. A synchronous success should not imply email or analytics completion unless the contract actually includes them.
 
+### Practice: reject a stale conditional write over HTTP
+
+Give two clients the same assignment representation and its strong entity tag. Let one update the assignment, then have the second submit its edit against the old tag. Predict both responses and the assignment a fresh read will return.
+
+The origin compares an [`If-Match` precondition using strong entity-tag comparison](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1). This contract requires the client to send a tag, so an otherwise valid update missing the precondition receives [`428 Precondition Required`](https://www.rfc-editor.org/rfc/rfc6585.html#section-3). A supplied precondition that evaluates false returns `412 Precondition Failed` in this fixture.
+
+Run this Python 3 lab. It starts a disposable loopback HTTP server on an OS-selected port and stores one assignment in memory. The handler supports the single-tag requests used in the exercise. A general HTTP implementation also needs to handle tag lists, the wildcard, and other applicable preconditions.
+
+```python
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+
+
+class AssignmentHandler(BaseHTTPRequestHandler):
+    def reply(self, status, body=b"", tag=None):
+        self.send_response(status)
+        if status != 204:
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+        if tag is not None:
+            self.send_header("ETag", tag)
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def do_GET(self):
+        self.reply(200, self.server.assignment, self.server.tag)
+
+    def do_PUT(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self.reply(400)
+            return
+        if not 1 <= length <= 64:
+            self.reply(400)
+            return
+        expected = self.headers.get("If-Match")
+        if expected is None:
+            self.reply(428, b"Read the assignment and submit its strong ETag in If-Match.")
+            return
+        if expected != self.server.tag:
+            self.reply(412)
+            return
+        assignment = self.rfile.read(length)
+        if len(assignment) != length:
+            self.reply(400)
+            return
+        self.server.assignment = assignment
+        self.server.revision += 1
+        self.server.tag = f'"revision-{self.server.revision}"'
+        self.reply(204, tag=self.server.tag)
+
+
+with HTTPServer(("127.0.0.1", 0), AssignmentHandler) as server:
+    server.assignment = b"Taylor"
+    server.revision = 1
+    server.tag = '"revision-1"'
+
+    def exchange(method, body=None, tag=None):
+        headers = {} if tag is None else {"If-Match": tag}
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+        try:
+            connection.request(method, "/assignment", body=body, headers=headers)
+            response = connection.getresponse()
+            return response.status, response.getheader("ETag"), response.read()
+        finally:
+            connection.close()
+
+    worker = Thread(target=server.serve_forever)
+    worker.start()
+    try:
+        _, client_a_tag, _ = exchange("GET")
+        _, client_b_tag, _ = exchange("GET")
+        assert client_a_tag == client_b_tag == '"revision-1"'
+        assert exchange("PUT", b"Riley", client_a_tag) == (204, '"revision-2"', b"")
+        assert exchange("PUT", b"Sam", client_b_tag)[0] == 412
+        assert exchange("PUT", b"Sam", 'W/"revision-2"')[0] == 412
+        assert exchange("PUT", b"Sam")[0] == 428
+        assert exchange("PUT", b"", '"revision-2"')[0] == 400
+        assert exchange("GET") == (200, '"revision-2"', b"Riley")
+        print("The fresh read preserves Riley with revision 2.")
+    finally:
+        server.shutdown()
+        worker.join()
+```
+
+After a `412`, reread and reconcile the desired edit before submitting it with the current tag. An automatic retry with the refreshed tag can overwrite the intervening update. A production origin must make comparison and mutation atomic across concurrent writers, for example with a version predicate in the same database update. The toy server handles one request at a time. [RFC 9110's PUT semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.4) allow the successful PUT to report a validator here because the stored representation bytes are the request bytes.
+
 ## 6. Define resource identity and lifecycle
 
 Stable identifiers should not encode mutable names, database locations, or authorization assumptions. Record format, scope, case sensitivity, uniqueness, opacity, lifetime, and reuse policy.
