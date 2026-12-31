@@ -699,7 +699,19 @@ Labs use disposable images, networks, volumes, and local registries or simulatio
 
 ## Part VIII: AWS and Cloud-Native Development
 
-Part VIII applies prior operating-system, network, automation, and container models to AWS. It emphasizes shared responsibility, identity-first design, managed-service tradeoffs, infrastructure as code, reliability, cost, and operational ownership.
+Use Part VIII to review an AWS design or investigate a deployed workload. The exercises use local fixtures, with Terraform required only for the saved-plan lab. Where a chapter calls for live evidence, use authorized inventory or an approved test environment and record the account and Region.
+
+| Decision in front of you | Start here | Keep this evidence |
+| --- | --- | --- |
+| Choose an account, Region, and recovery capacity. | [Shared responsibility and quotas](handbook/aws/90-cloud-computing-shared-responsibility-and-service-models.md) and [account and Region governance](handbook/aws/91-aws-accounts-organizations-regions-and-governance.md) | The account and Region, permitted actions, owner, applied quota, and recovery peak |
+| Explain a denied request or a stale credential. | [IAM request evaluation](handbook/aws/92-iam-principals-policies-roles-and-temporary-credentials.md) and [credential rotation](handbook/aws/104-encryption-secrets-configuration-and-cloud-observability.md) | The observed caller, action, resource, matching policy, and fresh connection result |
+| Trace a connection that works from only one place. | [Routing and egress](handbook/aws/93-vpcs-subnets-routes-and-address-planning.md), [subnet policy and DNS](handbook/aws/94-vpc-security-dns-and-hybrid-connectivity.md), and [edge and load-balancer delivery](handbook/aws/96-elastic-load-balancing-route-53-and-cloudfront.md) | The source, resolved address, selected route, crossing rule, and HTTP response |
+| Verify that a replacement ran the approved workload. | [EC2 launch contracts](handbook/aws/95-ec2-amis-and-elastic-compute.md) and [ECS, EKS, and ECR](handbook/aws/103-ecs-eks-ecr-and-container-platforms-on-aws.md) | The intended and observed image or AMI, template or task revision, caller identity, and application result |
+| Decide what survives a deletion or failure. | [S3 lifecycle](handbook/aws/97-s3-object-storage-and-data-lifecycle.md), [EBS and EFS](handbook/aws/98-ebs-efs-and-choosing-cloud-storage.md), [relational recovery](handbook/aws/99-rds-aurora-and-managed-relational-databases.md), and [DynamoDB access patterns](handbook/aws/100-dynamodb-caching-and-nosql-access-patterns.md) | The object version, client storage path, verified recovery outcome, or read consistency required by the workflow |
+| Diagnose duplicate or missing asynchronous work. | [Message delivery and committed effects](handbook/aws/101-sqs-sns-eventbridge-and-asynchronous-workflows.md) and [Lambda batch responses](handbook/aws/102-lambda-api-gateway-and-serverless-execution.md) | The event ID, committed effect, and the exact records acknowledged or returned for retry |
+| Decide whether an infrastructure change can proceed. | [AWS delivery capstone](handbook/aws/105-infrastructure-as-code-and-a-complete-aws-delivery-lifecycle.md) | The reviewed source and plan, target state, replacement and restore evidence, and post-change application checks |
+
+Finish with the [saved-plan exercise](handbook/aws/105-infrastructure-as-code-and-a-complete-aws-delivery-lifecycle.md#10-bind-approval-to-an-immutable-plan). Predict which plan survives, then explain how a team would review the next change. Carry that evidence into Part IX by naming the state, owner, and observable outcome for each design decision.
 
 ### Phase 1: Cloud boundaries and identity
 
