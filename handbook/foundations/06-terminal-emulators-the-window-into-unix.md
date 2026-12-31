@@ -102,7 +102,7 @@ This distinction matters because some programs change behavior when attached to 
 - cursor movement,
 - progress displays.
 
-The same program may produce simpler output when redirected to a file or pipeline.
+A program can test each standard stream independently. If you pipe its standard output to another command, standard input and standard error can still be connected to the terminal. This is why a tool might omit colors from its machine-readable output while continuing to draw diagnostics on the terminal. POSIX defines [isatty](https://pubs.opengroup.org/onlinepubs/9799919799/functions/isatty.html) for checking a specific file descriptor. Bash exposes the test as `test -t`. See [Bash conditional expressions](https://www.gnu.org/software/bash/manual/html_node/Bash-Conditional-Expressions.html).
 
 ## 5. The terminal can host more than a shell
 
@@ -398,16 +398,33 @@ Correct layer identification prevents random configuration changes and shortens 
 
 ## Practice
 
-Open two Terminal tabs and run this in each:
+Run these commands in a foreground Bash session attached to a terminal. Predict which of standard input (0), standard output (1), and standard error (2) will be connected to the terminal on each call.
 
 ```bash
-ps -p "$$"
-pwd
+show_terminal_streams() {
+  local descriptor
+  for descriptor in 0 1 2; do
+    if test -t "$descriptor"; then
+      printf '%s: terminal\n' "$descriptor"
+    else
+      printf '%s: redirected or closed\n' "$descriptor"
+    fi
+  done
+}
+
+show_terminal_streams
+show_terminal_streams | cat
+show_terminal_streams </dev/null
+show_terminal_streams 2>/dev/null
 ```
 
-Change directories in one tab, then repeat `pwd` in both. Observe that the same terminal application hosts separate shell processes with separate working-directory state.
+With an ordinary terminal connection, the first call reports all three streams as terminal-connected. The next three calls change one descriptor each. The pipe changes standard output, the input redirection changes standard input, and the final redirection changes standard error.
+
+When a tool behaves differently in a terminal and in CI, test the specific stream it uses. A shell's interactive mode and its file descriptor connections answer different questions.
 
 ## References
 
 - [Linux manual: `pty(7)`](https://man7.org/linux/man-pages/man7/pty.7.html)
 - [Apple Support: change the default shell in Terminal](https://support.apple.com/guide/terminal/change-the-default-shell-trml113/mac)
+- [POSIX isatty](https://pubs.opengroup.org/onlinepubs/9799919799/functions/isatty.html)
+- [Bash conditional expressions](https://www.gnu.org/software/bash/manual/html_node/Bash-Conditional-Expressions.html)
