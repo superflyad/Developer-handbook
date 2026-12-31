@@ -197,6 +197,75 @@ The range comparison matches both commits with `=` and shows new commit IDs. Com
 
 Rebase changes commit identity intentionally. Chapter 33 separates that from recovering a mistaken working-tree edit, staging decision, local commit, or published change.
 
+### Practice: verify the backported behavior on its own branch
+
+A supported maintenance branch has a different default than main. The bug fix should preserve explicit zero in both branches. Backport the reviewed code change, then run a check that would catch an accidental change to the older default.
+
+```python
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+READER = """
+import sys
+from pathlib import Path
+
+default = int(Path("default.txt").read_text(encoding="utf-8"))
+raw = sys.argv[1]
+selected = int(raw) if raw else None
+print({expression})
+"""
+
+with TemporaryDirectory() as directory:
+    repo = Path(directory)
+    hooks = repo / "empty-hooks"
+    hooks.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Fixture Author",
+             "-c", "user.email=fixture@example.test", "-c", "commit.gpgSign=false",
+             "-c", f"core.hooksPath={hooks}", *args],
+            text=True, timeout=10,
+        ).strip()
+
+    def put(name, text, subject):
+        (repo / name).write_text(text, encoding="utf-8")
+        git("add", "--", name)
+        git("commit", "--quiet", "-m", subject)
+
+    def limit(value):
+        result = subprocess.check_output(
+            [sys.executable, "reader.py", value], cwd=repo, text=True, timeout=5,
+        )
+        return int(result)
+
+    git("init", "--quiet", "-b", "main")
+    put("reader.py", READER.format(expression="selected or default"), "Original reader")
+    put("default.txt", "2", "Maintenance default")
+    git("branch", "maintenance")
+    put("default.txt", "3", "Main default")
+    reader = repo / "reader.py"
+    reader.write_text(
+        READER.format(expression="default if selected is None else selected"),
+        encoding="utf-8",
+    )
+    git("add", "--", "reader.py")
+    git("commit", "--quiet", "-m", "Honor explicit zero")
+    fix = git("rev-parse", "HEAD")
+    assert (limit("0"), limit("")) == (0, 3)
+
+    git("switch", "--quiet", "maintenance")
+    assert (limit("0"), limit("")) == (2, 2)
+    git("cherry-pick", "-x", fix)
+    assert git("rev-parse", "HEAD") != fix
+    assert (limit("0"), limit("")) == (0, 2)
+    print("backport honored zero and kept the maintenance default")
+```
+
+[Git cherry-pick creates a new commit from another commit's change](https://git-scm.com/docs/git-cherry-pick). In this fixture the patch does not touch the branch-specific default file. The maintenance branch's checks provide evidence for its own behavior. Record the original and backport revisions when the support team needs to track both.
+
 ## References
 
 - [Git rebase](https://git-scm.com/docs/git-rebase)
