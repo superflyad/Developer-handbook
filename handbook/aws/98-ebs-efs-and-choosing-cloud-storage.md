@@ -178,6 +178,41 @@ Restore drills should measure time from incident declaration to validated applic
 
 Retention and copy policy should cover accidental deletion, ransomware or administrator compromise, Regional recovery, and regulatory needs. Snapshot lock or separately governed backup vaults may strengthen independence when required.
 
+### Practice: estimate initialization separately from recovery
+
+A restore plan creates thirty EBS volumes from snapshots with 40 GiB of snapshot data each. The new volumes are 100 GiB each. Use `FullSnapshotSizeInBytes` for the initialization estimate, rather than the new volume's capacity. At a requested 200 MiB/s, each volume needs about 205 seconds to initialize. With a 5,000 MiB/s applied regional quota, and no existing requests using it, up to 25 such initializations fit in one wave. Verify the applied quota and in-progress use in the recovery Region. [EBS volume initialization](https://docs.aws.amazon.com/ebs/latest/userguide/initalize-volume.html).
+
+```python
+import unittest
+
+
+MIB = 1024**2
+GIB = 1024**3
+
+
+def initialization_plan(snapshot_bytes, volume_count, rate_mib_s, available_mib_s):
+    if not 100 <= rate_mib_s <= 300:
+        raise ValueError("initialization rate must be 100 through 300 MiB/s")
+    slots = available_mib_s // rate_mib_s
+    if slots < 1:
+        raise ValueError("insufficient available regional initialization capacity")
+    bytes_per_second = rate_mib_s * MIB
+    seconds_per_wave = (snapshot_bytes + bytes_per_second - 1) // bytes_per_second
+    waves = (volume_count + slots - 1) // slots
+    return slots, waves, seconds_per_wave
+
+
+class InitializationPlanTests(unittest.TestCase):
+    def test_full_snapshot_data_drives_time_and_regional_rate_drives_wave_size(self):
+        self.assertEqual(initialization_plan(40 * GIB, 30, 200, 5000), (25, 2, 205))
+
+    def test_requested_rate_must_fit_available_capacity(self):
+        with self.assertRaisesRegex(ValueError, "insufficient"):
+            initialization_plan(40 * GIB, 30, 200, 150)
+```
+
+Save as `test_initialization_plan.py` and run `python -m unittest -v test_initialization_plan.py`. The arithmetic estimates two waves and approximately 410 seconds of initialization under the example's assumptions. Allow separate time for provisioning, filesystem and database recovery, and business validation. Fast snapshot restore is a different option. Check the exact snapshot, destination AZ, and available fast restore credits, and leave the provisioned initialization rate unset when it is intended to use fast snapshot restore. [EBS fast snapshot restore](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-fast-snapshot-restore.html).
+
 ## 11. EBS encryption follows the volume and snapshot chain
 
 EBS encryption covers data at rest, data moving between volume and instance, snapshots, and volumes created from encrypted snapshots. Account-level encryption by default helps prevent accidental unencrypted creation. Customer-managed KMS keys add policy and revocation control but also add a recovery dependency.
