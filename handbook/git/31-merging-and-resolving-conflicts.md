@@ -93,6 +93,8 @@ git show :2:config.txt
 git show :3:config.txt
 ```
 
+Some conflicts have fewer than three entries. For example, when one side deletes a file the other side edits, the deleting side has no version in the index. Check `git ls-files -u` before trying to show a particular stage.
+
 These meanings apply to an ordinary merge from the current branch. During rebase or other replay operations, “ours” and “theirs” can feel reversed relative to a developer's original branch; identify the active operation before choosing sides.
 
 ## 6. Conflict markers are evidence, not the answer
@@ -141,19 +143,20 @@ Do not use `git reset --hard` as a generic conflict escape. It discards local ch
 
 ## 9. A disposable conflict exercise
 
-In Bash, start outside this handbook repository:
+Run this in Bash or Git Bash to practice in a new repository.
 
 ```bash
 practice=$(mktemp -d)
 cd -- "$practice" || exit 1
-git init -q demo
+git init -q -b main demo
 cd demo || exit 1
-git config user.name 'Practice Author'
-git config user.email 'practice@example.invalid'
+git config --local user.name 'Practice Author'
+git config --local user.email 'practice@example.invalid'
+git config --local commit.gpgSign false
+git config --local rerere.enabled false
 printf '%s\n' 'mode=base' > config.txt
 git add -- config.txt
 git commit -qm 'Add base configuration'
-git branch -M main
 
 git switch -c topic
 printf '%s\n' 'mode=topic' > config.txt
@@ -165,16 +168,30 @@ git commit -qam 'Change main mode'
 git merge topic
 ```
 
-The last command is expected to stop with a conflict. Inspect all three stages. For this exercise, decide that neither setting is valid alone and write an agreed value:
+The last command stops with a conflict. The status shows `UU config.txt`, which means both sides modified the path and it remains unmerged. Inspect the three versions before editing.
+
+```bash
+git status --short
+git ls-files -u -- config.txt
+git show :1:config.txt
+git show :2:config.txt
+git show :3:config.txt
+```
+
+The stages show `mode=base`, `mode=main`, and `mode=topic`, in that order. For this exercise, the desired combined behavior requires `mode=reviewed`.
 
 ```bash
 printf '%s\n' 'mode=reviewed' > config.txt
 git add -- config.txt
+git ls-files -u -- config.txt
+git diff --cached -- config.txt
 git -c core.editor=true merge --continue
-git log --oneline --graph --all
+git show --no-patch --format='%h %p %s' HEAD
+git show HEAD:config.txt
+git status --short
 ```
 
-`core.editor=true` suppresses an interactive editor only for this disposable example; a real merge message deserves review.
+Staging clears the unmerged entries. The staged diff shows the resolution relative to the current branch tip. After continuing the merge, the summary shows two parent IDs, the committed file contains `mode=reviewed`, and status has no pending changes. The example uses `core.editor=true` to accept the generated merge message.
 
 ## 10. Common misconceptions
 
@@ -245,7 +262,7 @@ Understanding merge state makes conflicts manageable and prevents destructive �
 
 ## Practical Observation
 
-Run the exercise in Section 9. Before resolving, record `git merge-base main topic`, the three indexed versions, and `git status --short`. After completing, inspect `git rev-list --parents -n 1 HEAD` and explain why the merge commit has two parents.
+Run Section 9 and compare the completed merge with each parent using `git diff HEAD^1 HEAD -- config.txt` and `git diff HEAD^2 HEAD -- config.txt`. Explain which branch each parent came from and how each diff accounts for the same resolved file.
 
 ## Looking Ahead
 
@@ -255,3 +272,4 @@ Merging retains the divergent graph. Chapter 32 examines replaying commits onto 
 
 - [Git merge](https://git-scm.com/docs/git-merge)
 - [Git merge-base](https://git-scm.com/docs/git-merge-base)
+- [Git index inspection](https://git-scm.com/docs/git-ls-files)
