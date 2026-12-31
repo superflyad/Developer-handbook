@@ -535,6 +535,37 @@ Run an existing flaky test fifty times from a clean state while recording seed, 
 
 Chapter 120 designs logs as bounded structured evidence so a failed request can be reconstructed even when a safe local reproduction does not yet exist.
 
+### Practice: prove a sanitized fixture still fails the same way
+
+A small event fixture reproduces a completion with no corresponding start. You want to replace identifiers before sharing a reproduction. Preserve which events refer to the same job and which refer to different jobs. All identifiers in this example are synthetic.
+
+```python
+def unmatched_completion(events):
+    started = set()
+    unmatched = []
+    for operation, job in events:
+        if operation == "started":
+            started.add(job)
+        elif job in started:
+            started.remove(job)
+        else:
+            unmatched.append(job)
+    return unmatched
+
+
+original = [("started", "source-a"), ("completed", "source-b")]
+alias = {"source-a": "example-1", "source-b": "example-2"}
+replaced = [(operation, alias[job]) for operation, job in original]
+collapsed = [(operation, "example") for operation, _ in original]
+
+assert unmatched_completion(original) == ["source-b"]
+assert unmatched_completion(replaced) == ["example-2"]
+assert unmatched_completion(collapsed) == []
+print("distinct fixture IDs preserved the unmatched completion")
+```
+
+Keep only the fields the failure needs, and build synthetic identifiers that preserve relevant equality and ordering. Recheck the exact failure after replacing those inputs. A smaller fixture that no longer distinguishes the jobs is evidence about a different case. Use [structured event identities](120-logs-and-structured-events.md) to decide which relationships the reproduction needs.
+
 ## References
 
 - [Chromium: Bug reporting guidelines](https://www.chromium.org/for-testers/bug-reporting-guidelines/)
