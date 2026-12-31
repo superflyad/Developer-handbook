@@ -194,12 +194,12 @@ Automation must inspect the exit status rather than guessing from output text.
 In a POSIX-style shell, the most recent foreground pipeline status is available through `$?`:
 
 ```bash
-command_that_may_fail
-status=$?
+status=0
+command_that_may_fail || status=$?
 printf 'status=%s\n' "$status"
 ```
 
-Capture it immediately. Running another command replaces `$?` with that command's status.
+Capture a failure immediately. Running another command replaces `$?` with that command's status. The conditional also lets a Bash script capture a failure when `errexit` is enabled. See [Bash exit status](https://www.gnu.org/software/bash/manual/html_node/Exit-Status.html).
 
 ## 9. Diagnostics must not corrupt data
 
@@ -297,27 +297,20 @@ This is useful for:
 - comparing intermediate data,
 - creating an audit artifact.
 
-It also changes the workflow: disk writes can fail, sensitive data may be persisted, and the pipeline now has another output to manage.
+This introduces another output and another failure point. Check whether the producer completed and whether `tee` wrote its destinations. [Chapter 9](09-pipes-composing-small-tools.md) explains why a successful `tee` can hide an earlier failure under the default pipeline status. See [POSIX tee](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/tee.html).
 
 ## 15. A safe observation
 
-The following POSIX-style shell command creates one normal result, one diagnostic, and a failing status inside a child shell:
+This child shell emits one normal result, one diagnostic, and a nonzero status.
 
 ```bash
-sh -c 'printf "%s\n" "result"; printf "%s\n" "diagnostic" >&2; exit 7'
+status=0
+sh -c 'printf "%s\n" "result"; printf "%s\n" "diagnostic" >&2; exit 7' ||
+  status=$?
+printf 'status=%s\n' "$status"
 ```
 
-Both lines may appear in the terminal. Redirect them separately:
-
-```bash
-sh -c 'printf "%s\n" "result"; printf "%s\n" "diagnostic" >&2; exit 7' \
-  > result.log 2> diagnostic.log
-status=$?
-```
-
-The files preserve the two output roles, while `status` preserves the completion result.
-
-This experiment changes only the two named files in the current directory. Run it in a disposable practice directory if those names already matter.
+The terminal may display both lines in one place. The calling shell can still decide where each line goes, and it can observe the completion status independently.
 
 ## 16. Common misconceptions
 
@@ -423,22 +416,44 @@ Clear stream contracts prevent parsing failures, preserve useful diagnostics, an
 
 ## Practical Observation
 
-In a disposable directory on macOS or Linux, run the observation from Section 15. Then inspect:
+Use Bash to test a producer that prints a plausible result and then fails a dependency check. Predict what will appear in the results and diagnostic files, and whether the result is ready for a downstream consumer.
 
 ```bash
-cat result.log
-cat diagnostic.log
-printf 'status=%s\n' "$status"
+(
+  set -eu
+  practice=$(mktemp -d)
+  printf 'practice=%s\n' "$practice"
+  cd -- "$practice"
+  printf '%s\n' 'status=ready' > request.txt
+
+  produce_result() {
+    local record
+    IFS= read -r record || return 2
+    printf '%s\n' "$record"
+    printf '%s\n' 'dependency check failed' >&2
+    return 7
+  }
+
+  status=0
+  produce_result < request.txt > result.log 2> diagnostic.log || status=$?
+  test "$(cat -- result.log)" = 'status=ready'
+  test "$(cat -- diagnostic.log)" = 'dependency check failed'
+  test "$status" -eq 7
+
+  if test "$status" -eq 0; then
+    cat -- result.log
+  else
+    printf 'withholding result after status %s\n' "$status"
+    cat -- diagnostic.log >&2
+  fi
+
+  rm -- request.txt result.log diagnostic.log
+  cd ..
+  rmdir -- "$practice"
+)
 ```
 
-Repeat the command with the redirections reversed:
-
-```bash
-sh -c 'printf "%s\n" "result"; printf "%s\n" "diagnostic" >&2; exit 7' \
-  2>&1 > result.log
-```
-
-Explain why the terminal and file receive different information even though the same descriptors are mentioned.
+The producer read the request and wrote the expected text to standard output. The nonzero status makes the saved result unsuitable for publication. The caller keeps the diagnostics available while withholding the apparently valid result from downstream use.
 
 ## Looking Ahead
 
@@ -449,3 +464,5 @@ Standard streams define the interfaces. Chapter 9 explains how the shell connect
 - [GNU Bash manual: redirections](https://www.gnu.org/software/bash/manual/html_node/Redirections.html)
 - [Linux manual: `stdin(3)`](https://man7.org/linux/man-pages/man3/stdin.3.html)
 - [Linux manual: `pipe(7)`](https://man7.org/linux/man-pages/man7/pipe.7.html)
+- [GNU Bash manual: exit status](https://www.gnu.org/software/bash/manual/html_node/Exit-Status.html)
+- [POSIX tee](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/tee.html)
