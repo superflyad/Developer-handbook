@@ -217,6 +217,11 @@ def assemble_markdown(
         text = rewrite_links(text, source, anchors, revision)
         if index:
             sections.extend(('<div class="page-break"></div>', ""))
+        else:
+            revision_url = f"{PROJECT_URL}/tree/{quote(revision, safe='')}"
+            heading_text, _, body = text.partition("\n")
+            source_note = f"Open the source at revision [`{revision}`]({revision_url})."
+            text = "\n\n".join((heading_text, source_note, body.lstrip("\n")))
         sections.extend((text.strip(), ""))
         manifest_sources.append(
             {
