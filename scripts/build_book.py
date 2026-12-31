@@ -308,7 +308,7 @@ def render_formats(source: Path, output_dir: Path, formats: set[str]) -> list[Pa
             raise RuntimeError("weasyprint is required for PDF output")
         html = output_dir / f"{OUTPUT_STEM}.html"
         pdf = output_dir / f"{OUTPUT_STEM}.pdf"
-        subprocess.run([weasyprint, str(html), str(pdf)], cwd=ROOT, check=True)
+        subprocess.run([weasyprint, "--pdf-tags", str(html), str(pdf)], cwd=ROOT, check=True)
         verify_artifact(pdf, "pdf")
         artifacts.append(pdf)
     return artifacts
