@@ -142,6 +142,23 @@ Headroom also supports:
 
 State which events may coincide. Reserving separate headroom for every impossible combination wastes money; assuming no failures during deployment is unsafe.
 
+### Practice: check a failure budget against surviving-zone limits
+
+A service normally runs in three zones. Each zone can sustain 500 work units per second at the service latency objective. Before the incident, A serves 310 units, B serves 300, and C serves 290. A work unit is normalized to the same resource cost across these measurements. Zone C fails. Its traffic initially shifts unevenly because readers can only use replicas that hold their workload.
+
+| Work after losing C | Zone A | Zone B |
+| --- | ---: | ---: |
+| Existing demand | 310 | 300 |
+| Traffic displaced from C | 210 | 80 |
+| Recovery work | 40 | 40 |
+| Total work units per second | 560 | 420 |
+
+Decide whether the fleet's aggregate reserve leaves each survivor within budget. Then recalculate if only 20 of A's work units can move to B without breaking data placement or freshness constraints.
+
+The aggregate has 20 units of spare capacity, and A is 60 units beyond its own limit. Moving the eligible 20 units brings A to 540 and B to 440. If 40 units of A's recovery work can safely wait, deferring them brings A back to its nominal ceiling. That still leaves A with zero local reserve for a burst. If recovery work has a deadline, find capacity or explicitly reduce lower-priority demand with its owner before counting that relief.
+
+Repeat the calculation with the largest expected tenant skew, a deployment in progress, and the work required to restore redundancy. Validate the assumed routing and per-zone cost with a bounded experiment. [AWS's static stability guidance](https://builder.aws.com/content/3K9SiqiJ369TGkkGzqPM95BuYWI/static-stability-using-availability-zones) explains the purpose of having usable capacity in surviving zones. [Google SRE's overload guidance](https://sre.google/sre-book/handling-overload/) discusses measuring work cost and configuring where excess demand can go.
+
 ## 9. Scale vertically before distributing by reflex
 
 Vertical scaling gives one node more CPU, memory, storage, or I/O. It can be the simplest safe response when the engine, budget, and recovery model support it.
@@ -232,6 +249,51 @@ Mitigations include better key distribution, write sharding, hierarchical aggreg
 Write sharding spreads one logical stream across suffixes, but readers must query and merge them, uniqueness may become harder, and shard-count changes require a routing rule. Use it for a measured hot path, not as decorative randomness.
 
 AWS DynamoDB guidance, for example, recommends uniform activity across partition keys and documents write sharding for hot keys. The exact service limits can change; the enduring lesson is to model per-key capacity rather than table totals.
+
+### Practice: compare the busiest partition under two keys
+
+The task service plans four storage partitions, each budgeted for 1,000 write work units per second under the tested latency objective. A write work unit here represents the same measured cost across this fixture. Compare a tenant-level key with a tenant-and-project key before choosing which calls need cross-partition reads.
+
+Use this Python 3 fixture. Predict whether the 450-unit fleet average guarantees that all partitions fit. The checksum gives the example a deterministic mapping across processes.
+
+```python
+from zlib import crc32
+
+
+def load_by_partition(workload, by_project):
+    loads = [0, 0, 0, 0]
+    atlas_partitions = set()
+    for tenant, project, work in workload:
+        key = f"{tenant}/{project}" if by_project else tenant
+        partition = crc32(key.encode("ascii")) % len(loads)
+        loads[partition] += work
+        if tenant == "atlas":
+            atlas_partitions.add(partition)
+    return loads, len(atlas_partitions)
+
+
+peak = [
+    ("atlas", "plan", 650),
+    ("atlas", "build", 450),
+    ("atlas", "release", 350),
+    ("birch", "plan", 200),
+    ("cedar", "plan", 150),
+]
+tenant, tenant_fan_out = load_by_partition(peak, by_project=False)
+project, project_fan_out = load_by_partition(peak, by_project=True)
+heavy_project = [("atlas", "plan", 1_050), *peak[1:]]
+project_with_skew, _ = load_by_partition(heavy_project, by_project=True)
+
+assert sum(tenant) == sum(project) == 1_800
+assert tenant == [0, 200, 0, 1_600] and tenant_fan_out == 1
+assert project == [600, 0, 550, 650] and project_fan_out == 3
+assert max(project_with_skew) == 1_050
+print(f"tenant key: {tenant}, project key: {project}")
+```
+
+The project key passes this peak write case. An Atlas-wide read that covers those projects now touches three partitions instead of one, even if each project read remains local. With a single 1,050-unit project, the project key also exceeds the per-partition budget. Estimate peak load with actual key frequencies and measured resource cost, then replay the largest projects, failure scenarios, and cross-partition queries against the chosen storage engine.
+
+The fixture's modulus and partition budget describe a fixed teaching model. Managed engines can change placement or adapt capacity. AWS documents [per-partition limits and adaptive capacity](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/burst-adaptive-capacity.html), while Spanner documents the [read implications of adding a shard prefix](https://docs.cloud.google.com/spanner/docs/schema-design). Rebalancing, indexes, and multi-key transactions can change both the load and the reads.
 
 ## 15. Distinguish sharding from replication
 

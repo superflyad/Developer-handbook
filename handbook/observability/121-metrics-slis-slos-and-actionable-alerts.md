@@ -70,7 +70,57 @@ Histograms count observations in configured buckets and preserve total count and
 
 Precomputed client-side quantiles often cannot be aggregated correctly. Averaging per-instance p95 values is statistically invalid. If instances expose only quantiles, the global p95 cannot be reconstructed from them.
 
-For a threshold SLO such as “99% under 300 ms,” the most direct SLI is the count at or below the threshold divided by eligible count. It avoids percentile interpolation near the decision boundary.
+For a threshold SLO such as “99% at or under 300 ms,” the most direct SLI is the count at or below the threshold divided by eligible count. It avoids percentile interpolation near the decision boundary.
+
+### Practice: detect a missing latency bucket during a rollout
+
+A task service counts all eligible requests in a classic Prometheus histogram. Its latency indicator is the fraction completed in at most 300 ms. Instance `a` contributes 10 timely requests out of 10 per minute. Instance `b` contributes 45 out of 90. Predict the aggregate, then predict what the query reports if `b` stops exporting the 300 ms bucket but still exports its request count.
+
+With [`promtool`](https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/) from the Prometheus 3.17.0 distribution, save this synthetic fixture as `latency.test.yml` in a scratch directory. Run `promtool test rules latency.test.yml`. No server or scrape target is needed. The fixture supplies the classic histogram series used by the queries.
+
+```yaml
+fuzzy_compare: true
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'task_request_duration_seconds_bucket{instance="a",le="0.3"}'
+        values: '0 10 20 30 40'
+      - series: 'task_request_duration_seconds_count{instance="a"}'
+        values: '0 10 20 30 40'
+      - series: 'task_request_duration_seconds_bucket{instance="b",le="0.3"}'
+        values: '0 45 90 stale _'
+      - series: 'task_request_duration_seconds_count{instance="b"}'
+        values: '0 90 180 270 360'
+    promql_expr_test:
+      - expr: &latency_fraction >-
+          sum(rate(task_request_duration_seconds_bucket{le="0.3"}[2m]))
+          / sum(rate(task_request_duration_seconds_count[2m]))
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 0.55
+      - expr: *latency_fraction
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 0.10
+      - expr: &missing_bucket >-
+          task_request_duration_seconds_count
+          unless ignoring (le)
+          task_request_duration_seconds_bucket{le="0.3"}
+        eval_time: 2m
+        exp_samples: []
+      - expr: *missing_bucket
+        eval_time: 4m
+        exp_samples:
+          - labels: 'task_request_duration_seconds_count{instance="b"}'
+            value: 360
+```
+
+At two minutes the indicator is `(10 + 45) / (10 + 90) = 55%`. Averaging the two instance fractions would give 75% because it gives equal weight to instances with different traffic. At four minutes the query yields 10% because its numerator has lost `b` and its denominator still includes `b`. The measurement has lost coverage. The [set difference](https://prometheus.io/docs/prometheus/latest/querying/operators/#logical-set-binary-operators) identifies the count series without an instant bucket match. Check the metric schema and the expected scrape targets before treating the reported ratio as evidence of a user-facing latency regression.
+
+This diagnostic compares currently visible series. It can miss a target that stopped exporting both series, and it does not prove bucket coverage for a full SLO window. An objective requiring successful and timely outcomes also needs to restrict its numerator to successful requests while retaining the full eligible denominator. See the [Prometheus histogram guide](https://prometheus.io/docs/practices/histograms/) for threshold counts and quantile tradeoffs.
 
 ## 6. Keep metric dimensions bounded
 
@@ -291,6 +341,59 @@ The long window establishes meaningful budget consumption; the short window lets
 Avoid alerting on the full 30-day SLO alone. It reacts too slowly to a sudden outage and may keep firing long after recovery. Avoid a five-minute error threshold alone; transient low-volume noise will page unnecessarily.
 
 Group related objectives and inhibit derivative component alerts during the same incident, while keeping diagnostic signals visible.
+
+### Practice: verify that a burn page reflects continuing impact
+
+A task service has a 99.9% request success objective. The example pages when both its one-hour and five-minute bad-request ratios exceed 1.44%, equivalent to a 14.4-times burn rate for this error budget. Predict the page state when a long window is still elevated after the short window recovers, or when the short window becomes missing.
+
+Save the next two blocks in the same scratch directory as `burn.rules.yml` and `burn.test.yml`. Run `promtool test rules burn.test.yml` with Prometheus 3.17.0. The fixture supplies the already-calculated window ratios, so the test isolates alert evaluation.
+
+```yaml
+groups:
+  - name: task-slo
+    rules:
+      - alert: TaskFastBudgetBurn
+        expr: >-
+          (service:request_bad_ratio:1h > 0.0144)
+          and on (service)
+          (service:request_bad_ratio:5m > 0.0144)
+        labels:
+          severity: page
+```
+
+```yaml
+rule_files: [burn.rules.yml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'service:request_bad_ratio:1h{service="tasks"}'
+        values: '0.020 0.020 0.020 0.020'
+      - series: 'service:request_bad_ratio:5m{service="tasks"}'
+        values: '0.008 0.030 0.008 stale'
+      - series: 'service:request_bad_ratio:1h{service="exports"}'
+        values: '0.008 0.008 0.008 0.008'
+      - series: 'service:request_bad_ratio:5m{service="exports"}'
+        values: '0.030 0.030 0.030 0.030'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: TaskFastBudgetBurn
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: TaskFastBudgetBurn
+        exp_alerts:
+          - exp_labels: {service: tasks, severity: page}
+      - eval_time: 2m
+        alertname: TaskFastBudgetBurn
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: TaskFastBudgetBurn
+        exp_alerts: []
+```
+
+Only the tasks service at minute one satisfies both windows. The exports service has a high short window throughout, and its readings cannot pair with the tasks service. At minute two, the page clears when the shorter tasks window falls below the threshold. A missing short-window series at minute three also yields no page from this rule. Monitor data coverage and expected series separately so that missing evidence is visible to responders.
+
+[Google SRE's multiwindow alert guidance](https://sre.google/workbook/alerting-on-slos/#6-multiwindow-multi-burn-rate-alerts) presents this window pair as one starting point for a 99.9% objective. Use [Prometheus rule tests](https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/) for pending, firing, and cleared conditions in your actual alert configuration. This fixture verifies one fast-burn rule over inputs with a single series per window and service.
 
 ## 19. Define missing-data behavior
 

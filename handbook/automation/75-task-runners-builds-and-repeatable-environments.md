@@ -425,11 +425,12 @@ TASKS = {
 
 
 def run_task(name: str, tasks: dict[str, Task] = TASKS) -> None:
-    completed: set[str] = set()
+    visited: set[str] = set()
     visiting: list[str] = []
+    order: list[str] = []
 
     def visit(current: str) -> None:
-        if current in completed:
+        if current in visited:
             return
         if current in visiting:
             cycle = " -> ".join((*visiting, current))
@@ -443,12 +444,13 @@ def run_task(name: str, tasks: dict[str, Task] = TASKS) -> None:
         for dependency in task.dependencies:
             visit(dependency)
         visiting.pop()
-
-        print(f"==> {current}")
-        task.action()
-        completed.add(current)
+        visited.add(current)
+        order.append(current)
 
     visit(name)
+    for current in order:
+        print(f"==> {current}")
+        tasks[current].action()
 
 
 class TaskTests(unittest.TestCase):
@@ -485,11 +487,22 @@ class TaskTests(unittest.TestCase):
     def test_cycle_is_rejected_before_actions_run(self) -> None:
         actions: list[str] = []
         tasks = {
-            "a": Task("a", ("b",), lambda: actions.append("a")),
+            "a": Task("a", ("ready", "b"), lambda: actions.append("a")),
             "b": Task("b", ("a",), lambda: actions.append("b")),
+            "ready": Task("ready", (), lambda: actions.append("ready")),
         }
         with self.assertRaisesRegex(RuntimeError, "a -> b -> a"):
             run_task("a", tasks)
+        self.assertEqual(actions, [])
+
+    def test_missing_dependency_is_rejected_before_actions_run(self) -> None:
+        actions: list[str] = []
+        tasks = {
+            "verify": Task("verify", ("ready", "missing"), lambda: actions.append("verify")),
+            "ready": Task("ready", (), lambda: actions.append("ready")),
+        }
+        with self.assertRaisesRegex(RuntimeError, "unknown task: missing"):
+            run_task("verify", tasks)
         self.assertEqual(actions, [])
 
 
@@ -529,7 +542,7 @@ python tasks.py verify
 Remove-Item Env:SOURCE_DATE_EPOCH
 ```
 
-`verify` runs `check-syntax` only once even though both `verify` and `build` depend on it. The second `build` leaves an identical manifest untouched. The task script refuses to clean anything except its exact `build` child directory.
+`verify` runs `check-syntax` only once even though both `verify` and `build` depend on it. The runner checks the selected dependency graph and builds its complete execution order before invoking any action. The tests put an otherwise runnable dependency before a cycle or a missing task to exercise this boundary. The second build leaves an identical manifest untouched. The clean task targets only the script's own `build` directory.
 
 This educational runner is not a replacement for a mature build system. It demonstrates the contracts to preserve when the project adopts one: named intent, explicit dependencies, deterministic inputs, truthful output, and bounded effects.
 
@@ -606,6 +619,65 @@ It removes command rediscovery, CI drift, stale artifacts, unnecessary rebuilds,
 ## Practical Observation
 
 Run the example in a disposable directory. Verify twice with the same `SOURCE_DATE_EPOCH`, record the manifest digest, and confirm the second build reports `unchanged`. Change one source byte and confirm the digest changes. Finally, create an unrelated sibling directory and prove `clean` removes only `build/`.
+
+### Practice: give the focused check a repeatable entry point
+
+A reviewer copies the check command while starting in a different directory. The command should still target the repository and report the check's actual result. This Python 3.11+ fixture places a wrapper and a test inside a temporary project, then invokes the wrapper from two directories.
+
+```python
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+RUNNER = """
+import subprocess
+import sys
+from pathlib import Path
+
+project = Path(__file__).resolve().parent
+result = subprocess.run(
+    [sys.executable, "-m", "unittest", "-v", "test_settings"], cwd=project,
+)
+raise SystemExit(result.returncode)
+"""
+TEST = """
+import unittest
+from pathlib import Path
+
+class SettingsTests(unittest.TestCase):
+    def test_expected_retry_limit(self):
+        self.assertEqual(Path("limit.txt").read_text(encoding="utf-8"), "0")
+"""
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    project = root / "project"
+    other = root / "other"
+    project.mkdir()
+    other.mkdir()
+    runner = project / "check.py"
+    runner.write_text(RUNNER, encoding="utf-8")
+    (project / "test_settings.py").write_text(TEST, encoding="utf-8")
+    setting = project / "limit.txt"
+    setting.write_text("0", encoding="utf-8")
+    (other / "limit.txt").write_text("3", encoding="utf-8")
+
+    def invoke(start):
+        return subprocess.run(
+            [sys.executable, str(runner)], cwd=start,
+            capture_output=True, text=True, timeout=10,
+        )
+
+    for start in (project, other):
+        result = invoke(start)
+        assert result.returncode == 0 and "test_expected_retry_limit" in result.stderr
+    setting.write_text("3", encoding="utf-8")
+    assert invoke(other).returncode == 1
+    print("both locations found the same check and reported the failure after the change")
+```
+
+[Python's subprocess interface](https://docs.python.org/3.14/library/subprocess.html#subprocess.run) exposes both the child working directory and return code. The check still depends on the selected interpreter and installed dependencies. Include the documented setup and the exact invocation in [the review handoff](../git/34-pull-requests-review-and-merge-policy.md) so another developer can reproduce the same scope.
 
 ## Looking Ahead
 
