@@ -428,6 +428,32 @@ The three calls report 2, 1, and 2 arguments. In the second call the value is a 
 
 `combined.log` receives both lines. The second invocation sends standard output to `output.log` and leaves standard error connected to the group's inherited standard output, which goes to `inherited.log`.
 
+### Practice: verify an argument vector in each shell
+
+An invocation can look right at the prompt while passing the wrong number of operands. In an empty practice directory, save this Python 3 probe as `show_args.py`.
+
+```python
+import json
+import sys
+
+print(json.dumps(sys.argv[1:]))
+```
+
+Run this invocation in Bash.
+
+```bash
+python show_args.py 'two words' '' '*.txt' 'cost=$5'
+```
+
+Run the equivalent invocation in a fresh PowerShell 7.3+ process. Standard argument passing makes the intended native contract explicit for the exercise.
+
+```powershell
+$PSNativeCommandArgumentPassing = 'Standard'
+python show_args.py 'two words' '' '*.txt' 'cost=$5'
+```
+
+Both results should be `["two words", "", "*.txt", "cost=$5"]`. The receiving program sees four operands, including the empty string. [PowerShell documents the native argument-passing modes](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_preference_variables#psnativecommandargumentpassing), and [Bash documents how single quotes preserve their contents](https://www.gnu.org/software/bash/manual/html_node/Single-Quotes.html). Keep the process version and target executable with your evidence when testing a real invocation. A wrapper script or a different argument-passing mode can change this boundary.
+
 ## References
 
 - [Bash shell expansions](https://www.gnu.org/software/bash/manual/html_node/Shell-Expansions.html)
