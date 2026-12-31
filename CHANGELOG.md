@@ -6,6 +6,22 @@ The project uses tagged editions for stable publication artifacts and records co
 
 ## [Unreleased]
 
+## [1.5.0]: 2026-12-31
+
+This checkpoint covers system design and production observability in Parts IX and X. It connects design and recovery decisions to observable evidence.
+
+### Added
+
+- Twenty-four chapter practices, twenty-four companion practices, and task-based routes for design decisions and production investigations.
+- Verified experiments for HTTP preconditions, SQL isolation and rollback, concurrent cache fills, deadlines and cleanup, etcd watch recovery, and import-dependency checks.
+- Observability exercises for Prometheus alerting and metric coverage, OpenTelemetry context, elapsed and CPU timing, process resources, query plans, and load generation.
+- Capstone rehearsals that compare design choices, verify recovery, and trace a loopback failure through admission and data access.
+
+### Changed
+
+- The second-edition roadmap adds checkpoints for day-to-day software delivery and cross-platform practice.
+- The audit records the scope and runtime evidence for both parts, including hosted Linux and native Windows checks.
+
 ## [1.4.0]: 2026-12-31
 
 This checkpoint covers container delivery and AWS operations in Parts VII and VIII. The exercises trace a proposed change from artifact or configuration through the runtime behavior that users observe.
@@ -95,7 +111,8 @@ This checkpoint updates the Unix foundations and terminal practice in Parts I an
 - Reproducible combined Markdown, standalone HTML, EPUB, DOCX, and PDF publication formats.
 - Structural, link, Markdown, executable-example, and cross-book editorial validation.
 
-[Unreleased]: https://github.com/superflyad/Developer-handbook/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/superflyad/Developer-handbook/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.5.0
 [1.4.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.4.0
 [1.3.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.3.0
 [1.2.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.2.0
