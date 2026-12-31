@@ -354,6 +354,52 @@ winget show --id Git.Git --exact --source winget
 
 `Get-Command` shows what PowerShell can resolve. `git --version` reports the executable that actually ran. WinGet shows its corresponding installed record and the package available from that source. If the executable and manager records disagree, inspect which copy the shell resolves before choosing an update path. Leave the system as it is while comparing the evidence.
 
+### Practice: identify the environment that owns pip
+
+Two terminals report the same Python version, but a dependency appears only in one. Check the actual interpreter and package-module path before installing anything. This Python 3.11+ fixture uses the bundled pip bootstrap to create two local virtual environments without downloading a package.
+
+```python
+import json
+import os
+import subprocess
+import venv
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+PROBE = """
+import importlib.util
+import json
+import sys
+
+spec = importlib.util.find_spec("pip")
+print(json.dumps([sys.prefix, sys.executable, spec.origin]))
+"""
+
+with TemporaryDirectory() as directory:
+    root = Path(directory).resolve()
+    locations = []
+    for name in ("review", "release"):
+        environment = root / name
+        venv.EnvBuilder(with_pip=True).create(environment)
+        interpreter = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        result = subprocess.check_output(
+            [str(interpreter), "-I", "-c", PROBE], text=True, timeout=15,
+        )
+        prefix, executable, pip_module = map(Path, json.loads(result))
+        assert prefix.resolve() == environment.resolve()
+        assert pip_module.resolve().is_relative_to(environment.resolve())
+        version = subprocess.check_output(
+            [str(interpreter), "-I", "-m", "pip", "--version"], text=True, timeout=15,
+        )
+        assert str(environment) in version
+        locations.append(pip_module)
+        print(name, executable.name, pip_module.relative_to(prefix))
+
+    assert locations[0] != locations[1]
+```
+
+Use the interpreter you plan to run the application with when checking `python -m pip --version`. The package module and environment prefix reveal the scope more precisely than a shared command name or version string. Activation adjusts command lookup for convenience. An explicit environment interpreter gives you the same package scope without having to activate the environment. See [how Python virtual environments work](https://docs.python.org/3.14/library/venv.html#how-venvs-work).
+
 ## References
 
 - [Debian APT command manual](https://manpages.debian.org/trixie/apt/apt.8.en.html)
