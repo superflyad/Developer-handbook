@@ -410,39 +410,42 @@ Compose labels help identify project resources, but a unique project name and ex
 
 ## 26. Safe Compose lab: initialize, become healthy, call, and clean up
 
-On an approved disposable Docker-compatible engine with Docker Compose, this Bash lab creates a unique project. A one-shot service initializes a named volume, an API waits on its successful completion and becomes healthy, and a client resolves the API by service name. The host publication uses a runtime-selected loopback port.
+Use a disposable local Docker Engine 28 or later with Docker Compose and `curl`. Set `HANDBOOK_LAB_IMAGE` to an approved, locally cached image that includes the `sh`, `httpd`, and `wget` applets, such as an official BusyBox image. A one-shot service initializes a named volume, an API waits for successful initialization, and a client checks the API by service name. A second request uses the published host endpoint.
 
 ```bash
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-suffix="$RANDOM-$$"
-project="handbook-compose-$suffix"
-temporary_root="${TMPDIR:-/tmp}"
-work="$(mktemp -d "$temporary_root/handbook-compose.XXXXXX")"
+: "${HANDBOOK_LAB_IMAGE:?set HANDBOOK_LAB_IMAGE to an approved local image}"
+export HANDBOOK_LAB_IMAGE
+engine_version=$(docker version --format '{{.Server.Version}}')
+if [[ ! $engine_version =~ ^([0-9]+)\. ]] || (( BASH_REMATCH[1] < 28 )); then
+  printf 'This lab requires Docker Engine 28 or later\n' >&2
+  exit 64
+fi
+work=$(mktemp -d "${TMPDIR:-/tmp}/handbook-compose-XXXXXXXXXXXX")
+project=$(printf '%s' "${work##*/}" | LC_ALL=C tr '[:upper:]' '[:lower:]')
 file="$work/compose.yaml"
 
-cleanup() {
-  docker compose \
-    --project-name "$project" \
-    --file "$file" \
-    down --volumes --remove-orphans >/dev/null 2>&1 || true
+compose() {
+  COMPOSE_PROFILES='' docker compose \
+    --project-name "$project" --project-directory "$work" --file "$file" "$@"
+}
 
-  case "$work" in
-    "$temporary_root"/handbook-compose.*)
-      rm -rf -- "$work"
-      ;;
-    *)
-      printf 'refusing to remove unexpected path: %s\n' "$work" >&2
-      ;;
-  esac
+cleanup() {
+  if [[ -f $file ]]; then
+    compose down --volumes >/dev/null 2>&1 || true
+    rm -f -- "$file"
+  fi
+  rmdir -- "$work"
 }
 trap cleanup EXIT
 
 cat > "$file" <<'YAML'
 services:
   initialize:
-    image: alpine:3.21
+    image: "${HANDBOOK_LAB_IMAGE:?approved lab image required}"
+    pull_policy: never
     command:
       - sh
       - -c
@@ -455,12 +458,14 @@ services:
       - site-data:/site
 
   api:
-    image: alpine:3.21
+    image: "${HANDBOOK_LAB_IMAGE:?approved lab image required}"
+    pull_policy: never
     command: [httpd, -f, -p, "8080", -h, /site]
     depends_on:
       initialize:
         condition: service_completed_successfully
     read_only: true
+    user: "65532:65532"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     volumes:
@@ -476,11 +481,12 @@ services:
       start_period: 1s
 
   client:
-    image: alpine:3.21
+    image: "${HANDBOOK_LAB_IMAGE:?approved lab image required}"
+    pull_policy: never
     command:
       - sh
       - -c
-      - 'test "$$(wget -qO- http://api:8080/)" = "compose-ready"'
+      - 'test "$$(wget -T 2 -qO- http://api:8080/)" = "compose-ready"'
     depends_on:
       api:
         condition: service_healthy
@@ -490,7 +496,8 @@ services:
     networks: [application]
 
   inspector:
-    image: alpine:3.21
+    image: "${HANDBOOK_LAB_IMAGE:?approved lab image required}"
+    pull_policy: never
     command: [sleep, "300"]
     profiles: [tools]
     read_only: true
@@ -505,31 +512,41 @@ volumes:
   site-data: {}
 YAML
 
-compose() {
-  docker compose --project-name "$project" --file "$file" "$@"
-}
-
 compose config --quiet
 compose config --services
 compose up --detach --wait --wait-timeout 60 api
 compose run --rm client
 
-published="$(compose port api 8080)"
-case "$published" in
-  127.0.0.1:*) ;;
-  *)
-    printf 'unexpected publication: %s\n' "$published" >&2
-    exit 1
-    ;;
-esac
+published=$(compose port api 8080)
+if [[ ! $published =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
+  printf 'unexpected publication: %s\n' "$published" >&2
+  exit 1
+fi
+test "$(curl --noproxy 127.0.0.1 --fail --silent --show-error --max-time 3 \
+  "http://$published/")" = "compose-ready"
+
+services=$(compose ps --all --services)
+if grep -Fxq inspector <<< "$services"; then
+  printf 'unexpected inspector container\n' >&2
+  exit 1
+fi
+volume=$(docker volume ls --quiet \
+  --filter "label=com.docker.compose.project=$project" \
+  --filter 'label=com.docker.compose.volume=site-data')
+test -n "$volume"
 
 compose ps
+printf 'lab-project=%s\n' "$project"
 printf 'host endpoint: http://%s\n' "$published"
+printf 'peer and host requests returned compose-ready\n'
+compose down
+docker volume inspect "$volume" >/dev/null
+printf 'volume-retained-after-down=%s\n' "$volume"
 ```
 
-The default run does not create `inspector`; enable it only with `--profile tools` or target it explicitly. The client needs no host publication because it uses `api:8080` on the project network.
+The optional `inspector` stays absent from the default run. The one-off client reaches `api:8080` through the project network, while the host uses the published loopback endpoint. Both requests must return the bytes written by the initializer.
 
-Cleanup permanently deletes the lab's uniquely scoped named volume. Run it only with the generated project name and disposable data. Image pulls can remain in the engine cache. Pin approved digests when the lab is used as reproducibility evidence.
+Ordinary `down` removes the service containers and network while leaving the observed volume in place. The exit trap then removes that disposable volume under the generated project name. The lab reuses its approved local image.
 
 ## 27. Define a local-system acceptance contract
 
