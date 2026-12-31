@@ -447,6 +447,54 @@ Place the example module in a disposable directory and build the loopback tests 
 
 External calls depend on the exact interpreter and libraries available. Chapter 71 separates Python installations, virtual environments, dependency declarations, lock strategies, indexes, project metadata, entry points, and upgrade policy.
 
+### Practice: compare a retry hint with the remaining deadline
+
+A read request receives HTTP 503 and a `Retry-After` delay of five seconds. Decide whether that delay fits the caller's remaining budget. This Python 3.11+ fixture sends one loopback request and makes two scheduling decisions without sleeping.
+
+```python
+from contextlib import closing
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+
+
+class Service(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(503)
+        self.send_header("Retry-After", "5")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        pass
+
+
+with ThreadingHTTPServer(("127.0.0.1", 0), Service) as server:
+    worker = Thread(target=server.serve_forever)
+    worker.start()
+    try:
+        with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=5)) as client:
+            client.request("GET", "/report")
+            response = client.getresponse()
+            assert response.status == 503
+            delay = int(response.getheader("Retry-After"))
+            response.read()
+    finally:
+        server.shutdown()
+        worker.join()
+
+def choose_delay(remaining, requested, reserve):
+    return requested if requested + reserve <= remaining else None
+
+
+assert delay == 5
+assert choose_delay(4, delay, reserve=1) is None
+assert choose_delay(8, delay, reserve=1) == 5
+print("declined with four seconds left; scheduled five with eight seconds left")
+```
+
+[RFC 9110 defines `Retry-After` and its two legal representations](https://www.rfc-editor.org/rfc/rfc9110.html#name-retry-after). This service always returns delay-seconds. A production parser also needs its policy for date values, malformed headers, and eligible retry outcomes. The one-second reserve is a fixture choice. Recalculate remaining time before initiating the next attempt and keep the attempt within the outer deadline.
+
 ## References
 
 - [Python `subprocess` documentation](https://docs.python.org/3.14/library/subprocess.html)
