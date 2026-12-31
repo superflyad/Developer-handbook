@@ -588,6 +588,40 @@ with TemporaryDirectory() as work:
 - [POSIX find](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/find.html)
 - [POSIX awk](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/awk.html)
 
+### Practice: check the same report from two shell entry points
+
+A report command reads a literal filename and writes JSON to stdout. The workflow needs to work in Bash and PowerShell with the same recorded result. Use Python 3 and an empty, disposable directory. Create `retry[0].txt` with the value `0` and `retry0.txt` with the value `3`. Save this program as `emit_report.py`.
+
+```python
+import json
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1])
+limit = int(source.read_text(encoding="utf-8").strip())
+report = {"name": source.name, "limit": limit}
+sys.stdout.buffer.write((json.dumps(report, separators=(",", ":")) + "\n").encode("utf-8"))
+```
+
+In Bash, capture the native output from the literal operand, then validate the captured bytes.
+
+```bash
+python emit_report.py 'retry[0].txt' > candidate.json &&
+  python -c 'from pathlib import Path; assert Path("candidate.json").read_bytes() == b"{\"name\":\"retry[0].txt\",\"limit\":0}\n"; print("report verified")'
+```
+
+In PowerShell 7.4 or later, capture direct native stdout and preserve the exit code before validating the output.
+
+```powershell
+python emit_report.py 'retry[0].txt' > candidate.json
+$status = $LASTEXITCODE
+if ($status -ne 0) { throw "report exited with $status" }
+python -c 'from pathlib import Path; import json; expected = json.dumps(dict(name="retry[0].txt", limit=0), separators=(",", ":")).encode() + bytes([10]); assert Path("candidate.json").read_bytes() == expected; print("report verified")'
+if ($LASTEXITCODE -ne 0) { throw 'report validation failed' }
+```
+
+Each entry point must report the literal filename and the zero limit. Inspect `candidate.json` when changing a shell, launcher, or output path. A process can exit successfully with a report from the wrong file. Use the [literal-path exercise](14-safe-file-and-directory-operations.md#practice-observe-how-a-bracketed-filename-is-selected) and the [native-byte exercise](../foundations/08-standard-input-standard-output-and-standard-error.md#practice-preserve-native-output-bytes-through-redirection) to isolate which boundary changed.
+
 ## Looking Ahead
 
 Part III turns to Git. The same habits now apply to version control: identify state, understand the object model, separate observation from mutation, preserve recovery paths, and verify the repository after every history-changing operation.
