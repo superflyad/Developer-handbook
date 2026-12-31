@@ -749,6 +749,43 @@ It reduces accidental polyglot persistence, redundant indexes, unbounded documen
 
 Choose one field visible in your product and enumerate every place it exists: authority, replicas, caches, search, events, analytics, logs, exports, and backups. For each copy, name freshness, reconciliation, access, retention, and deletion. The first unknown answer is a data-model risk, not merely documentation debt.
 
+### Practice: verify the old reader after adding a column
+
+Your migration adds an optional note to a job table. The old report reader unpacks two query values. Before deploying the schema change, check exactly which values that reader receives.
+
+```python
+import sqlite3
+from contextlib import closing
+
+
+def consume(row):
+    job_id, retry_limit = row
+    return job_id, retry_limit
+
+
+with closing(sqlite3.connect(":memory:")) as database:
+    database.execute("CREATE TABLE jobs (id TEXT PRIMARY KEY, retry_limit INTEGER)")
+    database.execute("INSERT INTO jobs VALUES (?, ?)", ("r17", 0))
+    before = database.execute("SELECT * FROM jobs").fetchone()
+    assert consume(before) == ("r17", 0)
+
+    database.execute("ALTER TABLE jobs ADD COLUMN note TEXT")
+    wide = database.execute("SELECT * FROM jobs").fetchone()
+    assert wide == ("r17", 0, None)
+    try:
+        consume(wide)
+    except ValueError:
+        print("the positional reader rejected the wider result")
+    else:
+        raise AssertionError("expected the old positional reader to fail")
+
+    named = database.execute("SELECT id, retry_limit FROM jobs").fetchone()
+    assert consume(named) == ("r17", 0)
+    print("the original projection still returned", named)
+```
+
+[SQLite documents how ADD COLUMN appends a new field](https://sqlite.org/lang_altertable.html#altertabaddcol). A compatible migration needs the old reader's actual query and decoding behavior as evidence. Rehearse the change with that reader during the mixed-version period. If it depends on the full field order, deploy a compatible projection before widening the table or give the old reader a separately controlled source.
+
 ## Phase 1 Complete
 
 Chapters 106–108 turn an ambiguous request into a measurable system model, stable behavioral contracts, and an owned data model. Part IX can now reason about scale and coordination without inventing requirements or treating storage as a product checklist.
