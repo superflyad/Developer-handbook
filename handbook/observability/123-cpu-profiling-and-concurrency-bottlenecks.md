@@ -609,6 +609,36 @@ For one slow operation, place wall duration, CPU time, runnable delay, lock wait
 
 Chapter 124 separates allocation rate, retained heap, resident memory, fragmentation, caches, file descriptors, handles, and true leaks before changing limits or garbage-collector settings.
 
+### Practice: compare performance only after verifying the result
+
+A proposed optimization changes how a report counts jobs by owner. Before drawing a performance conclusion, verify that the candidate produces the same observable counts. Then time both variants on the same generated inputs.
+
+```python
+from collections import Counter
+from statistics import median
+from timeit import repeat
+
+
+def baseline(owners):
+    return {owner: owners.count(owner) for owner in set(owners)}
+
+
+def candidate(owners):
+    return dict(Counter(owners))
+
+
+for distinct in (4, 200):
+    owners = [f"team-{index % distinct}" for index in range(4000)]
+    expected = baseline(owners)
+    assert candidate(owners) == expected and sum(expected.values()) == len(owners)
+    print("records", len(owners), "distinct owners", distinct)
+    for function in (baseline, candidate):
+        samples = repeat(lambda: function(owners), repeat=5, number=3)
+        print(function.__name__, "median seconds per call", round(median(samples) / 3, 6))
+```
+
+[Python's timeit documentation describes repeating a timing measurement](https://docs.python.org/3.14/library/timeit.html#timeit.repeat). Choose the dataset shape before interpreting the measurements. The fixture compares mappings, where key order is outside its stated contract. If the report emits rows in a defined order, add an order assertion before accepting the change. Recheck the improvement with representative inputs before carrying it into a capacity plan or rollout decision.
+
 ## References
 
 - [Linux kernel documentation: Workload tracing with perf](https://docs.kernel.org/admin-guide/workload-tracing.html)
