@@ -54,7 +54,7 @@ Follow a growing file where supported:
 tail -f application.log
 ```
 
-Following a pathname across log rotation differs by implementation and option. For production logs, service or observability tooling may provide a stronger interface.
+GNU `tail -f` follows the open file descriptor by default. If a log is renamed and replaced, the descriptor can still point to the old file. GNU `tail -F` follows the pathname and retries when it disappears, so it can reopen the replacement. Check the local implementation and the rotation method before relying on either option. See [GNU Coreutils tail](https://www.gnu.org/software/coreutils/manual/html_node/tail-invocation.html).
 
 ## 4. Count the unit you actually need
 
@@ -66,7 +66,7 @@ wc -w records.txt
 wc -c artifact.bin
 ```
 
-A “line” count often counts newline characters. A final unterminated record can make the displayed number differ from a person's visual idea of lines.
+`wc -l` counts newline characters. For example, `printf '%s' ready | wc -l` emits a count of zero even though the output contains visible text. Use this count as a record count when the input requires every record to end with a newline. See [POSIX wc](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/wc.html).
 
 Byte count and character count are also different in multibyte encodings. Use the metric that corresponds to the contract.
 
@@ -99,7 +99,7 @@ sort names.txt | uniq
 sort names.txt | uniq -c
 ```
 
-The `sort` stage groups equal values; `uniq` then collapses or counts adjacent groups.
+The `sort` stage brings repeated lines together, and `uniq` counts or collapses each adjacent group. Use the same locale in both commands when the grouping must be reproducible. For GNU `sort`, `sort -n -u` compares the numeric keys when deciding which lines to keep. `sort -n | uniq` still compares full lines in the `uniq` stage, so it can keep distinct lines with the same numeric key. See [GNU sort](https://www.gnu.org/software/coreutils/manual/html_node/sort-invocation.html) and [GNU uniq](https://www.gnu.org/software/coreutils/manual/html_node/uniq-invocation.html).
 
 If original order matters, sorting may destroy required information. A language, database, or `awk` program can track seen values while preserving first occurrence, but that is a different algorithm with memory costs.
 
@@ -111,13 +111,7 @@ For a simple colon-delimited format:
 cut -d: -f1,3 accounts.txt
 ```
 
-This asks for fields one and three using `:` as the delimiter. It works when:
-
-- records are line-delimited,
-- the delimiter cannot appear unescaped inside a field,
-- and missing fields have understood behavior.
-
-It does not understand quoting, escaped delimiters, nested structures, or typed values.
+This asks for fields one and three using `:` as the delimiter. Every colon splits a field, including a colon inside quotes or after a backslash. A line with no colon passes through unchanged by default. Use `-s` to omit such lines when the input contract permits dropping them. To treat malformed input as an error, use a validation step that can report it. See [POSIX cut](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/cut.html).
 
 ## 8. Combine corresponding records with `paste`
 
@@ -191,7 +185,7 @@ A numeric sort over the full stream must define header behavior. One approach is
 }
 ```
 
-`tail -n +2` is widely available but should be checked for the target environment. More importantly, the braces and redirections are shell syntax, not features of `sort`.
+POSIX `tail -n +2` starts at line two. The braces group the two commands so the header and sorted body can share a destination if you redirect the group. See [POSIX tail](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/tail.html).
 
 ## 13. Materialization changes resource behavior
 
@@ -214,15 +208,15 @@ producer | sort | uniq -c
 
 The visible result may look plausible even if `producer` emitted incomplete data or a middle stage failed. Chapter 9 explained pipeline status; practical data work must apply it.
 
-Inspect intermediate stages while developing:
+Inspect intermediate stages while developing. Run each stage only after its predecessor succeeds.
 
 ```bash
-producer > raw.txt
-sort raw.txt > sorted.txt
-uniq -c sorted.txt > counts.txt
+producer > raw.txt &&
+  sort raw.txt > sorted.txt &&
+  uniq -c sorted.txt > counts.txt
 ```
 
-Materializing each stage is not always the final design, but it makes contracts observable while debugging.
+In Bash, `set -o pipefail` makes a pipeline return a nonzero status when any stage fails. Previously written output can still be partial. For a report consumed by other systems, write it to a temporary file and publish it only after validating both status and content. [Chapter 14](14-safe-file-and-directory-operations.md) demonstrates the file replacement step.
 
 ## 15. Know when text tools stop fitting
 
@@ -252,13 +246,23 @@ api,500,7
 worker,200,58
 ```
 
-Count error records per service:
+Count server-error records per service in Bash. The fixture uses service identifiers without spaces or commas, a three-digit status from 100 to 599, and an integer latency in milliseconds.
 
 ```bash
-awk -F, '$2 >= 500 { print $1 }' events.txt |
-  sort |
-  uniq -c |
-  sort -nr
+(
+  set -o pipefail
+  export LC_ALL=C
+  awk -F, '
+    NF != 3 || $1 !~ /^[a-z][a-z0-9_-]*$/ ||
+        $2 !~ /^[1-5][0-9][0-9]$/ || $3 !~ /^[0-9]+$/ {
+      exit 2
+    }
+    $2 >= 500 { print $1 }
+  ' events.txt |
+    sort |
+    uniq -c |
+    sort -k1,1nr -k2,2
+)
 ```
 
 Each stage has one contract:
@@ -267,10 +271,10 @@ Each stage has one contract:
 awk     selects error records and emits service names
 sort    groups equal names
 uniq -c counts adjacent groups
-sort -n orders counts numerically
+sort    orders by count descending, then by service name
 ```
 
-The pipeline is valid only while the simple delimiter contract holds.
+The result is one error each for `api` and `worker`, in that order. If the input violates the record contract, `awk` exits with status 2 and `pipefail` propagates the failure. Ignore any counts printed by a failed run.
 
 ## 17. Common misconceptions
 
@@ -364,7 +368,27 @@ Create the `events.txt` fixture from Section 16 and run each stage separately. T
 "api,east",500,3
 ```
 
-Explain exactly where the assumed representation fails. Reimplement the selection with a CSV-aware tool in a language available to you, and compare the resulting service identity.
+The pipeline should report failure because splitting this row on commas yields four fields. To inspect the difference, use Python's CSV reader on the same fixture.
+
+```python
+import csv
+
+with open("events.txt", encoding="utf-8", newline="") as source:
+    for service, status, latency_ms in csv.reader(source):
+        if int(status) >= 500:
+            print(service)
+```
+
+The new row contributes the service `api,east` as a single value. The other two matching rows still contribute `worker` and `api`. In a report pipeline, preserve those service identities until you group and format them.
+
+## References
+
+- [POSIX cut](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/cut.html)
+- [POSIX tail](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/tail.html)
+- [POSIX wc](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/wc.html)
+- [GNU Coreutils sort](https://www.gnu.org/software/coreutils/manual/html_node/sort-invocation.html)
+- [GNU Coreutils tail](https://www.gnu.org/software/coreutils/manual/html_node/tail-invocation.html)
+- [GNU Coreutils uniq](https://www.gnu.org/software/coreutils/manual/html_node/uniq-invocation.html)
 
 ## Looking Ahead
 
