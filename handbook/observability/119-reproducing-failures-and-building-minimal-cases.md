@@ -204,6 +204,61 @@ Track dependencies among fixture pieces. Reduce coherent groups first, then spli
 
 A schema field may be structurally required but irrelevant to the failure. Replace it with the simplest valid value rather than removing it. Validity constraints and causal requirements are different.
 
+### Practice: reduce a failing input while preserving its signature
+
+A legacy report splits each data line at the first comma and then converts the remainder to an integer. A valid CSV export causes an amount-parse failure. Remove one line at a time and preserve that specific failure. Before running the fixture, predict whether dropping the header, dropping one ordinary row, or dropping the quoted field will retain it.
+
+The reference path uses [Python's CSV reader](https://docs.python.org/3/library/csv.html#csv.reader) to check the input contract independently of the legacy implementation. Run the fixture with Python 3.
+
+```python
+import csv
+
+
+def classify(lines):
+    try:
+        rows = list(csv.reader(lines, strict=True))
+        if not rows or rows[0] != ["item", "amount"]:
+            return "invalid_input"
+        expected = sum(int(amount) for _, amount in rows[1:])
+    except (csv.Error, ValueError):
+        return "invalid_input"
+
+    try:
+        legacy = sum(int(line.split(",", 1)[1]) for line in lines[1:])
+    except ValueError:
+        return "amount_parse_failure"
+    except IndexError:
+        return "different_failure"
+    return "passed" if legacy == expected else "different_failure"
+
+
+def shrink(lines):
+    assert classify(lines) == "amount_parse_failure"
+    while True:
+        for index in range(len(lines)):
+            trial = lines[:index] + lines[index + 1:]
+            if classify(trial) == "amount_parse_failure":
+                lines = trial
+                break
+        else:
+            return lines
+
+
+original = ["item,amount", "Paper,2", '"Clips, large",3', "Pens,5"]
+reduced = shrink(original)
+assert reduced == ["item,amount", '"Clips, large",3']
+assert classify(reduced[1:]) == "invalid_input"
+assert classify(reduced[:1]) == "passed"
+assert classify(["item,amount", "Clips,invalid"]) == "invalid_input"
+multiline = ["item,amount\n", '"Clips\n', 'large",3\n']
+assert classify(multiline) == "different_failure"
+print(reduced)
+```
+
+The reduced input retains the header because the fixture must still be a valid report. It retains the quoted field because that is what causes the legacy amount parser to fail. The multiline example is valid CSV and hits a separate failure: its first physical data line has no comma, so the legacy split yields no amount field. Check validity and the precise failure signature before accepting a reduction.
+
+The result is minimal under the fixture's single-line removal rule. It makes no claim about smaller field-level changes or groups of lines that could be removed together. Zeller and Hildebrandt's [delta debugging paper](https://www.cs.purdue.edu/homes/xyzhang/fall07/Papers/delta-debugging.pdf) develops systematic reductions with distinct pass, fail, and unresolved outcomes.
+
 ## 13. Bisect code, configuration, and inputs
 
 If known-good and known-bad states exist, bisection can isolate a transition:

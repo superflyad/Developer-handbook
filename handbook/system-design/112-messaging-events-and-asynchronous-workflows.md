@@ -113,6 +113,66 @@ The relay can publish twice if it crashes after broker acceptance but before mar
 
 Change data capture can provide a similar bridge when its ordering, schema, filtering, retention, and recovery contract fits.
 
+### Practice: verify the outbox commit boundary
+
+A task reaches revision 18 when its new assignment and the outbox event commit together. Then a second update tries to insert the same event ID. Predict which task revision and which event the relay will see after the write connection closes.
+
+Run this Python 3.12 or later fixture. It creates a temporary SQLite file and never contacts a broker.
+
+```python
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+
+
+def assign(db, assignee, event_id):
+    with db:
+        db.execute(
+            "UPDATE tasks SET assignee = ?, version = version + 1 WHERE task_id = 7",
+            (assignee,),
+        )
+        version, = db.execute("SELECT version FROM tasks WHERE task_id = 7").fetchone()
+        db.execute(
+            "INSERT INTO outbox VALUES (?, ?, ?, ?)",
+            (event_id, 7, version, assignee),
+        )
+
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "roster.db"
+    with closing(sqlite3.connect(path, autocommit=False)) as writer:
+        with writer:
+            writer.execute(
+                "CREATE TABLE tasks (task_id INTEGER PRIMARY KEY, assignee TEXT, version INTEGER)"
+            )
+            writer.execute(
+                "CREATE TABLE outbox (event_id TEXT NOT NULL PRIMARY KEY, "
+                "task_id INTEGER, version INTEGER, assignee TEXT)"
+            )
+            writer.execute("INSERT INTO tasks VALUES (7, 'Taylor', 17)")
+
+        assign(writer, "Riley", "assignment-18")
+        try:
+            assign(writer, "Sam", "assignment-18")
+        except sqlite3.IntegrityError as error:
+            assert error.sqlite_errorname == "SQLITE_CONSTRAINT_PRIMARYKEY", error
+        else:
+            raise AssertionError("The duplicate outbox identifier should fail")
+
+    with closing(sqlite3.connect(path)) as relay:
+        task = relay.execute("SELECT assignee, version FROM tasks WHERE task_id = 7").fetchone()
+        pending = relay.execute("SELECT event_id, task_id, version, assignee FROM outbox").fetchall()
+
+    assert task == ("Riley", 18)
+    assert pending == [("assignment-18", 7, 18, "Riley")]
+    print("Committed task and relay event both describe revision 18.")
+```
+
+The duplicate event insert fails after the second task update executes. The transaction rolls that update back. The reopened relay connection still sees the first committed event with its original payload and identity. Use a stable event identity on publication retries as well. A broker can accept the event before the relay records progress, so the consumer still needs a deduplication or idempotency policy.
+
+The duplicate ID is a deliberate fixture failure. A production producer also needs a command retry policy that can return the prior result safely. See [SQLite's transaction documentation](https://www.sqlite.org/lang_transaction.html), [Python's connection context manager](https://docs.python.org/3/library/sqlite3.html#how-to-use-the-connection-context-manager), and [AWS's transactional outbox pattern](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html) for the database and relay boundaries.
+
 ## 8. Use an inbox for local atomic consumption
 
 When a consumer changes its database, store the received message identity and business transition in one transaction. The inbox record proves whether the message was applied locally.
