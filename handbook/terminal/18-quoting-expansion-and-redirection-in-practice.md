@@ -40,7 +40,7 @@ parse shell syntax
 → invoke command with final arguments and redirections
 ```
 
-Bash has context-specific exceptions, especially assignments, arrays, here-documents, and redirection words. The model is for prediction, not a substitute for the Bash manual.
+This sequence describes ordinary command arguments. Assignments, arrays, here-documents, and redirection operands have their own expansion rules. See [Bash shell expansions](https://www.gnu.org/software/bash/manual/html_node/Shell-Expansions.html).
 
 The important distinction is that expansion can change both values and the number of arguments.
 
@@ -81,15 +81,23 @@ Some contexts, such as arithmetic expressions and Bash's `[[ ... ]]`, have diffe
 
 ## 5. Unquoted expansion can delete an argument
 
-Compare:
+Use the argument count to distinguish an omitted value from an empty string.
 
 ```bash
+show_args() {
+  printf 'argc=%s\n' "$#"
+  local arg
+  for arg in "$@"; do
+    printf '<%q>\n' "$arg"
+  done
+}
+
 value=''
-printf '<%s>\n' $value
-printf '<%s>\n' "$value"
+show_args $value
+show_args "$value"
 ```
 
-The unquoted empty expansion may contribute no argument. The quoted expansion contributes one empty argument.
+The first call reports `argc=0`. The second reports `argc=1` and displays the empty argument as `''`. A plain `printf` format with `%s` would display the same line in both cases because `printf` supplies an empty string when the format needs a missing string argument. See [Bash word splitting](https://www.gnu.org/software/bash/manual/html_node/Word-Splitting.html) and [Bash builtins](https://www.gnu.org/software/bash/manual/html_node/Bash-Builtins.html).
 
 This distinction matters in configuration and APIs where absent, empty, and default are separate states.
 
@@ -110,10 +118,10 @@ Avoid assembling a command as one string:
 command_text="grep -F $needle $file"
 ```
 
-Executing that string requires reparsing shell syntax and creates ambiguity or injection risk. Store arguments as an array instead:
+If the wrapper treats that string as shell source, it must parse it again. Pass an array of arguments to preserve the command name, search term, and pathname as separate values.
 
 ```bash
-args=(grep -F -- "$needle" "$file")
+args=(grep -F -e "$needle" -- "$file")
 "${args[@]}"
 ```
 
@@ -131,7 +139,7 @@ The receiving command gets the expanded names, not the pattern. Quote a pattern 
 find . -name '*.md' -print
 ```
 
-Default Bash leaves an unmatched glob unchanged. Shell options such as `nullglob`, `failglob`, or `dotglob` change behavior. An interactive configuration can therefore alter commands copied into a script or another machine.
+Default Bash leaves an unmatched glob unchanged. `nullglob` drops an unmatched pattern, and `failglob` reports an error and prevents the command from running. `dotglob` changes whether patterns can match names beginning with a dot. Check these settings when an example gives a different argument count in an interactive shell. See [Bash filename expansion](https://www.gnu.org/software/bash/manual/html_node/Filename-Expansion.html).
 
 ## 8. Brace expansion generates text
 
@@ -168,7 +176,7 @@ root=$(git rev-parse --show-toplevel) || exit 1
 cd -- "$root" || exit 1
 ```
 
-Bash removes trailing newline characters from the captured result. Command substitution also cannot preserve NUL bytes in a shell variable.
+With `$(...)`, Bash removes all trailing newlines from the captured output and cannot preserve NUL bytes in the shell variable. Quotes around the substitution can preserve embedded newlines in an argument after capture. See [Bash command substitution](https://www.gnu.org/software/bash/manual/html_node/Command-Substitution.html).
 
 It is suitable for small textual values, not arbitrary files or pathname lists:
 
@@ -223,7 +231,7 @@ command 2>&1 > output.log
 
 In the first, standard error is duplicated onto the already redirected standard output destination. In the second, standard error is first duplicated onto the shell's current standard output, after which only standard output moves to the file.
 
-Descriptor duplication copies a connection at that moment; it does not create a permanent relationship between descriptor numbers.
+Descriptor duplication copies the current connection. Changing standard output afterward leaves the copied standard error connection in place. See [Bash redirections](https://www.gnu.org/software/bash/manual/html_node/Redirections.html).
 
 ## 14. Protect important files from accidental truncation
 
@@ -241,7 +249,7 @@ Bash's `noclobber` option can refuse some overwrites:
 set -o noclobber
 ```
 
-It is a helpful guardrail, not a complete storage-safety policy. It has overrides and does not replace boundary validation, permissions, version control, or backups.
+In Bash, `noclobber` causes output redirection with `>` to fail on an existing regular file. `>|` explicitly overrides the check, and `>>` still appends. Use permissions and validated staging when the workflow requires stronger protection. See [Bash redirections](https://www.gnu.org/software/bash/manual/html_node/Redirections.html).
 
 ## 15. Here-documents supply inline input
 
@@ -260,30 +268,13 @@ Here-documents are useful for small templates and test fixtures. Large structure
 
 ## 16. Data must not become shell source
 
-This is dangerous:
+`eval` parses its input as shell source. Quoting the initial expansion preserves the string handed to `eval`, then its contents become eligible for interpretation during the second parse.
 
-```bash
-eval "$untrusted_text"
-```
-
-`eval` asks the shell to parse data as new shell code. Quoting the first expansion does not protect the later parse.
-
-Likewise, passing a constructed string to `sh -c` creates a new interpretation boundary. Prefer argument arrays, standard input, environment variables with documented semantics, or direct APIs.
-
-Shell injection is fundamentally a confusion between code and data.
+A generated script passed to `sh -c` creates the same distinction between script text and argument data. Keep the script fixed if a shell interpreter is required, and pass changing values as arguments or standard input. For a direct invocation, use the argument array shown in Section 6.
 
 ## 17. Observe the final arguments
 
-Use a diagnostic helper:
-
-```bash
-show_args() {
-  printf 'argc=%s\n' "$#"
-  printf '<%q>\n' "$@"
-}
-```
-
-Then compare:
+After defining `show_args` from Section 5, compare these calls.
 
 ```bash
 value='one two *.md'
@@ -291,7 +282,7 @@ show_args $value
 show_args "$value"
 ```
 
-`%q` and functions are Bash-specific, but the technique reveals the actual argument count and boundaries more reliably than staring at source text.
+Bash `printf %q` renders each argument in a form that shows spaces and other shell-significant characters. The printed form is a diagnostic representation of the value.
 
 ## 18. Common misconceptions
 
@@ -379,20 +370,52 @@ Predictable evaluation prevents corrupted arguments, accidental truncation, inje
 
 ## Practical Observation
 
-In Bash, define `show_args` from Section 17 and run:
+Start Bash with its default glob settings, then define `show_args` from Section 5. Predict the argument count for each call and the destination of both output streams.
 
 ```bash
-mkdir -p expansion-demo
-cd expansion-demo || exit 1
-touch 'one file.md' two.md
-pattern='*.md'
+(
+  set -eu
+  export LC_ALL=C
+  practice=$(mktemp -d)
+  printf 'practice=%s\n' "$practice"
+  cd -- "$practice"
 
-show_args $pattern
-show_args "$pattern"
-show_args ./*.md
+  touch 'one file.md' two.md
+  pattern='*.md'
+  show_args $pattern
+  show_args "$pattern"
+  show_args ./*.md
+
+  emit() {
+    printf '%s\n' 'standard output'
+    printf '%s\n' 'standard error' >&2
+  }
+
+  emit > combined.log 2>&1
+  { emit 2>&1 > output.log; } > inherited.log
+  for file in combined.log output.log inherited.log; do
+    printf '%s\n' "$file"
+    cat -- "$file"
+  done
+
+  rm -- 'one file.md' two.md combined.log output.log inherited.log
+  cd ..
+  rmdir -- "$practice"
+)
 ```
 
-For each call, record the exact argument count and explain which stage changed it. Then redirect the output of one call to a new file and explain when that file is opened relative to function execution.
+The three calls report 2, 1, and 2 arguments. In the second call the value is a literal pattern. In the first and third calls each matching filename is one argument, including the filename with a space.
+
+`combined.log` receives both lines. The second invocation sends standard output to `output.log` and leaves standard error connected to the group's inherited standard output, which goes to `inherited.log`.
+
+## References
+
+- [Bash shell expansions](https://www.gnu.org/software/bash/manual/html_node/Shell-Expansions.html)
+- [Bash word splitting](https://www.gnu.org/software/bash/manual/html_node/Word-Splitting.html)
+- [Bash filename expansion](https://www.gnu.org/software/bash/manual/html_node/Filename-Expansion.html)
+- [Bash command substitution](https://www.gnu.org/software/bash/manual/html_node/Command-Substitution.html)
+- [Bash redirections](https://www.gnu.org/software/bash/manual/html_node/Redirections.html)
+- [Bash builtins](https://www.gnu.org/software/bash/manual/html_node/Bash-Builtins.html)
 
 ## Looking Ahead
 
