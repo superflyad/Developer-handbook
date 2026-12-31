@@ -72,7 +72,7 @@ Who has 192.0.2.1? Tell 192.0.2.20.   → local broadcast
 
 The sender caches the mapping for a limited time. To contact a remote destination, it resolves the gateway's address, not the remote host's MAC. Routers do not forward ordinary ARP requests across subnet boundaries.
 
-An incomplete neighbor entry means resolution is still pending or failed. A stale entry is not automatically broken; operating systems can retain and probe cached state. Interpret the platform's neighbor-state model before deleting anything.
+Read the neighbor state using the operating system's definitions. On Windows, `Incomplete` means resolution is in progress and the link-layer address is still unknown. A `Stale` entry has aged past its recent reachability confirmation. Traffic can prompt the host to verify it again. Windows reports `Unreachable` separately.
 
 Proxy ARP allows one node to answer for another address and can make hosts communicate despite a topology that would otherwise require routing changes. Its presence should be documented because it can hide incorrect prefix configuration.
 
@@ -193,7 +193,31 @@ It prevents repeated lease renewals and cache flushes when the failing value bel
 
 ## Practical Observation
 
-On one interface you own, record the origin and lifetime of its addresses, prefix, default routes, DNS servers, and current neighbor entries. Choose one remote destination and identify which local next hop requires a neighbor mapping, rather than the remote host. Do not renew leases, flush caches, or alter the interface.
+On a Windows host you manage, inspect address origin and gateway resolution on the same interface. Run this from PowerShell and choose the interface index for the Ethernet or Wi-Fi connection you want to inspect.
+
+```powershell
+Get-NetIPConfiguration |
+    Select-Object InterfaceAlias, InterfaceIndex, IPv4DefaultGateway
+```
+
+Use that interface's index in the second block. The commands read local configuration and cache state.
+
+```powershell
+$index = 12  # Replace with the chosen interface index.
+$interface = Get-NetIPConfiguration -InterfaceIndex $index
+Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4 |
+    Select-Object IPAddress, PrefixLength, PrefixOrigin, AddressState
+
+$gateways = @($interface.IPv4DefaultGateway.NextHop)
+$gateways
+Get-NetNeighbor -InterfaceIndex $index -AddressFamily IPv4 |
+    Where-Object { $_.IPAddress -in $gateways } |
+    Select-Object IPAddress, LinkLayerAddress, State
+```
+
+Record one observation at each layer. `PrefixOrigin` can show `Dhcp` for a leased prefix or `Manual` for a static one. A gateway address in the configuration gives you a candidate next hop. A matching neighbor row shows the cache's current view of that address on this interface. If PowerShell shows no gateway address, check whether this interface is supposed to have an IPv4 default route. If it shows a gateway address with no matching neighbor row, record that the snapshot contains no mapping. A destination-specific route lookup in Chapter 54 can tell you whether a particular connection would use this gateway.
+
+Redact local addresses before sharing the output. Keep the interface index or alias, the address origin, and the neighbor state so someone else can follow your diagnosis.
 
 ## Looking Ahead
 
@@ -206,3 +230,6 @@ Once a host has configuration and can reach a next hop, routers choose among pre
 - [RFC 826: An Ethernet Address Resolution Protocol](https://www.rfc-editor.org/rfc/rfc826)
 - [RFC 4861: Neighbor Discovery for IPv6](https://www.rfc-editor.org/rfc/rfc4861)
 - [RFC 4862: IPv6 Stateless Address Autoconfiguration](https://www.rfc-editor.org/rfc/rfc4862)
+- [Microsoft Learn: Get-NetIPConfiguration](https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-netipconfiguration)
+- [Microsoft Learn: Get-NetIPAddress](https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-netipaddress)
+- [Microsoft Learn: Get-NetNeighbor](https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-netneighbor)
