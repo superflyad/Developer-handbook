@@ -1,6 +1,6 @@
 # Chapter 52: IP Addressing and Subnetting
 
-An IP address identifies an interface within an addressing scope. A prefix says which leading bits describe a network. Together they let a host decide whether a destination is directly reachable and let routers aggregate many destinations into manageable forwarding entries.
+An IP address identifies an endpoint within an addressing scope. A prefix says which leading bits describe a network. Hosts compare destination addresses with their installed prefixes to choose delivery paths, and routers can summarize groups of destinations in forwarding entries.
 
 The central idea is:
 
@@ -70,13 +70,13 @@ The number of values in an IPv4 prefix is `2^(32-prefix length)`. That is the ad
 
 Routers need not carry a separate route for every host. A route for `192.0.2.0/24` covers all addresses whose first 24 bits match. A more specific route such as `192.0.2.128/26` covers a subset.
 
-Aggregation works only when address allocation is sufficiently contiguous and the aggregate has a valid route to all covered destinations. Advertising an aggregate without reachability to every included subnet can create a black hole.
+An aggregate can cover unused address space as well as active networks. The router advertising it needs specific forwarding information for the active destinations it covers and a discard route for traffic that matches only the aggregate. Sending that traffic back along a less-specific route can create a loop.
 
 Chapter 54 explains how a router chooses among overlapping prefixes. For now, remember that a shorter prefix covers more addresses and a longer prefix is more specific.
 
 ## 6. IPv6 notation compresses zeros, not meaning
 
-IPv6 writes 128 bits as eight hexadecimal groups. Leading zeros within a group can be omitted, and one longest run of all-zero groups can be compressed with `::`:
+IPv6 writes 128 bits as eight hexadecimal groups. Canonical display omits leading zeros in each group and uses `::` for the longest run of at least two zero groups. If two runs tie, compress the first.
 
 ```text
 2001:0db8:1234:0000:0000:0000:0000:0025
@@ -128,7 +128,7 @@ host B: 192.0.2.200/25
 
 Host A considers both addresses part of `192.0.2.0/24`. Host B considers itself part of `192.0.2.128/25` and sees `.20` outside that prefix. Communication may become asymmetric or rely on proxy behavior.
 
-Subnetting is therefore not inferred from the address alone. Inspect the prefix configured on each relevant interface.
+Compare each host's local prefix and routing view. In IPv6, the prefix used to form an address and the prefixes treated as on-link are separate pieces of configuration. For example, a router advertisement can allow autonomous address formation while leaving the on-link flag unset. Inspect the host's on-link routes before concluding it will resolve a neighbor directly.
 
 ## 10. Observe addresses without changing them
 
@@ -196,7 +196,23 @@ It prevents address overlap, undersized networks, false local-delivery assumptio
 
 ## Practical Observation
 
-Choose one interface you own and record each IPv4 and IPv6 address with prefix length and scope. Calculate the matching prefix for one address by hand, then compare it with the operating system's route display. Do not change addresses, masks, or routes.
+Use Python 3 to check the mismatched prefixes from Section 9. Predict whether each address belongs to the other host's configured prefix.
+
+```python
+from ipaddress import ip_interface, ip_network
+
+host_a = ip_interface("192.0.2.20/24")
+host_b = ip_interface("192.0.2.200/25")
+print("A's prefix:", host_a.network)
+print("B's prefix:", host_b.network)
+print("B belongs to A's prefix:", host_b.ip in host_a.network)
+print("A belongs to B's prefix:", host_a.ip in host_b.network)
+
+point_to_point = ip_network("192.0.2.130/31")
+print("Point-to-point endpoints:", ", ".join(str(address) for address in point_to_point.hosts()))
+```
+
+The membership answers are `True` and `False`. The `/31` example returns both `192.0.2.130` and `192.0.2.131` as endpoints. These are prefix calculations. To see what a real host would do, compare the relevant address and prefix with the selected route from [Chapter 54](54-routing-gateways-and-path-selection.md).
 
 ## Looking Ahead
 
@@ -206,5 +222,8 @@ An address and prefix may be configured manually or learned. Chapter 53 explains
 
 - [RFC 4632: Classless Inter-domain Routing](https://www.rfc-editor.org/rfc/rfc4632)
 - [RFC 4291: IPv6 Addressing Architecture](https://www.rfc-editor.org/rfc/rfc4291)
+- [RFC 5942: IPv6 On-Link Determination](https://www.rfc-editor.org/rfc/rfc5942)
+- [RFC 5952: Canonical IPv6 Text Representation](https://www.rfc-editor.org/rfc/rfc5952)
 - [RFC 3021: Using 31-Bit Prefixes on IPv4 Point-to-Point Links](https://www.rfc-editor.org/rfc/rfc3021)
-- [IANA IPv4 and IPv6 Special-Purpose Address Registries](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml)
+- [IANA IPv4 Special-Purpose Address Registry](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml)
+- [IANA IPv6 Special-Purpose Address Registry](https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml)
