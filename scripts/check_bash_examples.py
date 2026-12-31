@@ -53,6 +53,52 @@ def main() -> None:
     check_network_lab(image)
     check_compose_lab(image)
 
+    check_runtime_limits()
+
+
+def check_runtime_limits() -> None:
+    chapter = ROOT / "handbook/containers/86-resource-limits-health-logs-and-runtime-diagnosis.md"
+    sample = chapter.read_text(encoding="utf-8").split("## 29.", 1)[1].split("## 30.", 1)[0]
+    lab, = re.findall(r"^\x60{3}bash\n(.*?)\n\x60{3}$", sample, re.MULTILINE | re.DOTALL)
+    images = {
+        "HANDBOOK_HEALTH_IMAGE": "docker.io/library/busybox:1.37.0@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a",
+        "HANDBOOK_OOM_IMAGE": "docker.io/library/python:3.14-slim@sha256:8548aabd3961a19911cca28aabb3791b9301a018a99af27e5105b49db1b15b12",
+    }
+    for image in images.values():
+        subprocess.run(["docker", "pull", "--platform", "linux/amd64", image], check=True, timeout=90)
+    with TemporaryDirectory(prefix="handbook-runtime-observation-") as directory:
+        script = Path(directory) / "runtime-lab.sh"
+        script.write_text(lab, encoding="utf-8")
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", str(script)],
+            text=True,
+            encoding="utf-8",
+            cwd=directory,
+            env={**os.environ, **images},
+            capture_output=True,
+            timeout=55,
+        )
+    print(result.stdout, end="", flush=True)
+    print(result.stderr, end="", flush=True)
+    if result.returncode:
+        raise SystemExit(f"The exact runtime lab exited with {result.returncode}")
+    for expected in (
+        r'memory.max=67108864 memory.swap.max=0',
+        r'"OOMKilled":true',
+        r'"Status":"healthy"',
+        r'service-started',
+    ):
+        if expected not in result.stdout:
+            raise SystemExit(f"Missing expected observation: {expected}")
+    ids = dict(re.findall(r"(?m)^(service-id|worker-id)=([0-9a-f]{64})$", result.stdout))
+    remaining = subprocess.check_output(
+        ["docker", "ps", "--all", "--quiet", "--no-trunc"], text=True, encoding="utf-8", timeout=15,
+    ).splitlines()
+    if len(ids) != 2 or set(ids.values()) & set(remaining):
+        raise SystemExit("The lab did not report and then remove both containers")
+    print("Verified health, effective cgroup memory and swap limits, runtime OOM status, and cleanup.", flush=True)
+
+
 
 def check_network_lab(image: str) -> None:
     chapter = ROOT / "handbook/containers/84-container-networking-ports-and-service-discovery.md"
