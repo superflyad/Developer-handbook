@@ -14,7 +14,7 @@ A simple external command often creates one child process. A pipeline can create
 producer | transform | consumer
 ```
 
-The interactive shell commonly places those related processes into a process group representing one job. Job control lets the shell foreground, background, stop, continue, or signal that group as a unit.
+With job control enabled, interactive Bash puts the related processes of a pipeline in a process group representing one job. Use the job as a unit when you need to foreground, background, stop, continue, or signal the pipeline. See [Bash job control basics](https://www.gnu.org/software/bash/manual/html_node/Job-Control-Basics.html).
 
 ```text
 shell session
@@ -64,7 +64,7 @@ Typically:
 
 These key combinations are interpreted through terminal settings; they are not bytes necessarily delivered to the application as ordinary input.
 
-A background process that tries to read from its controlling terminal may be stopped. Backgrounding does not make an interactive program noninteractive.
+A background process group that tries to read its controlling terminal is normally sent `SIGTTIN`, whose default action stops it. Redirect input from the appropriate source when the job is intended to run unattended. See [Bash job control basics](https://www.gnu.org/software/bash/manual/html_node/Job-Control-Basics.html).
 
 ## 5. `&` starts an asynchronous job
 
@@ -82,7 +82,7 @@ Capture outputs deliberately:
 long_running_command > run.log 2> run.err &
 ```
 
-The shell can report a job number and the PID of the last process in the asynchronous job. `$!` exposes the most recently started background job's process identifier in Bash.
+Bash reports the job number and the PID of the last process in an asynchronous pipeline. `$!` gives you that PID. A PID from `$!` is a status handle for waiting in the same shell. Use an identified jobspec in interactive Bash if you need to signal the whole job. See [Bash job control basics](https://www.gnu.org/software/bash/manual/html_node/Job-Control-Basics.html).
 
 ## 6. Jobs are shell-managed state
 
@@ -141,7 +141,7 @@ Meanings beyond the operating-system default can be application-specific. `SIGHU
 
 ## 9. `kill` sends a signal
 
-Despite its name, `kill` is a signaling interface. With no signal specified, it normally sends `SIGTERM`:
+The POSIX `kill` utility sends `SIGTERM` when you omit the signal. See [POSIX kill](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/kill.html).
 
 ```bash
 kill "$pid"
@@ -153,19 +153,19 @@ kill "$pid"
 kill -KILL "$pid"
 ```
 
-Use `SIGKILL` only after confirming identity, allowing a reasonable graceful period, and understanding the risk of partial writes, abandoned locks, incomplete child cleanup, or corrupted external workflows.
+A successful `kill` invocation reports that the signal could be sent. The process may still be handling it, so check its state or wait for it if you own the child. Before using `SIGKILL`, confirm identity, give the process time to shut down gracefully, and account for partial writes or unfinished child work.
 
 ## 10. Signal the scope you intend
 
 Sending a signal to one pipeline process may leave siblings running. Job control normally targets the process group.
 
-In an interactive Bash shell:
+In the Bash shell that owns a job, use `jobs -l` to identify it before signaling it. The example assumes job 1 is the one you verified.
 
 ```bash
 kill -TERM %1
 ```
 
-At lower-level interfaces, negative PID conventions can identify process groups, but command syntax is easy to confuse with signal options. Use documented, explicit forms and an option terminator where required.
+At the system-call boundary, POSIX `kill()` interprets a value below `-1` as a process-group ID with its sign reversed. Interactive jobspecs avoid manual group-ID selection and apply to jobs owned by the current shell. See [POSIX kill()](https://pubs.opengroup.org/onlinepubs/9799919799/functions/kill.html) and [Bash job control builtins](https://www.gnu.org/software/bash/manual/html_node/Job-Control-Builtins.html).
 
 Never use broad name-based termination as a first diagnostic step. Similar names, multiple users, containers, and reused processes make selection ambiguous.
 
@@ -177,12 +177,12 @@ Starting work in the background transfers responsibility for observing completio
 worker &
 pid=$!
 
-wait "$pid"
-status=$?
+status=0
+wait "$pid" || status=$?
 printf 'worker status=%s\n' "$status"
 ```
 
-`wait` lets the shell collect a child's termination status. Without an appropriate parent wait, a terminated child can remain briefly as a zombie: execution is over, but bookkeeping remains until collected.
+Run `wait` in the shell that started the job so it can retrieve the saved status. A newly started shell has its own table of known children, even if it receives the original PID as an argument. With job control enabled, Bash `wait -f` waits for termination when a job changes state. The conditional captures nonzero child statuses even when Bash's `errexit` option is enabled. See [POSIX wait](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/wait.html) and [Bash job control builtins](https://www.gnu.org/software/bash/manual/html_node/Job-Control-Builtins.html).
 
 Concurrency is not “free speed.” It introduces lifecycle, output, status, ordering, and cancellation responsibilities.
 
@@ -190,7 +190,7 @@ Concurrency is not “free speed.” It introduces lifecycle, output, status, or
 
 Closing a terminal can produce hangup behavior for attached jobs. Bash options, job state, `nohup`, and `disown` influence what happens, but they do not create a supervised production service.
 
-`nohup` commonly adjusts hangup handling and redirects terminal output when needed:
+An interactive Bash shell that receives `SIGHUP` normally forwards it to its jobs before exiting. GNU `nohup` starts a command with `SIGHUP` ignored and redirects terminal-connected streams where necessary. The shell's `&` starts the asynchronous job. See [Bash signals](https://www.gnu.org/software/bash/manual/html_node/Signals.html) and [GNU Coreutils nohup](https://www.gnu.org/software/coreutils/manual/html_node/nohup-invocation.html).
 
 ```bash
 nohup long_running_command > run.log 2>&1 &
@@ -276,7 +276,7 @@ This is a small instance of lifecycle orchestration: identify a unit of work, ob
 
 A CI timeout kills only the shell process that launched a test runner. Worker descendants continue holding ports and consuming CPU, interfering with the next job.
 
-The fix is lifecycle ownership at the correct scope: the runner or supervisor must terminate and reap the whole process group or container workload.
+The runner or supervisor must own cancellation for the full process group or container workload, and the responsible parents must collect the exit statuses of their children.
 
 ## Engineering Review
 
@@ -310,24 +310,56 @@ Correct process-group control prevents orphaned work, lost statuses, corrupted c
 
 ## Practical Observation
 
-In an interactive Bash shell, run:
+First, run a Bash exercise that returns the status of a child with a known outcome.
 
 ```bash
-sleep 120 &
+(
+  set -e
+  bash -c 'exit 7' &
+  child=$!
+
+  status=0
+  wait "$child" || status=$?
+  printf 'child status=%s\n' "$status"
+)
+```
+
+The output is `child status=7`. The conditional captures the child's nonzero exit as data, so the subshell still reaches `printf`.
+
+To observe terminal job control, open a fresh interactive Bash session on Linux or macOS. Use an empty job table so `%+` identifies only the practice job.
+
+```bash
 jobs -l
-fg %1
+sleep 120 &
+practice_pid=$!
+jobs -l
+fg %+
 ```
 
-Press `Ctrl-Z`, then inspect `jobs -l`. Continue it with:
+Press `Ctrl-Z` to stop the foreground job. Before continuing, use `jobs -l` to confirm that the stopped job matches `practice_pid`.
 
 ```bash
-bg %1
-kill -TERM %1
-wait %1
-printf 'status=%s\n' "$?"
+printf 'practice PID=%s\n' "$practice_pid"
+jobs -l
+bg %+
+kill -TERM %+
+
+status=0
+wait "$practice_pid" || status=$?
+printf 'practice status=%s\n' "$status"
 ```
 
-Record the job ID, PID, state transitions, signal target, and final status. Do not substitute `SIGKILL`; graceful termination is part of the observation.
+The important observation is the change from a running foreground job to a stopped job and then a background job that terminates. A signal-derived `wait` status is greater than 128 under POSIX. The exact value depends on the shell and signal number. If the timer already expired, start a new practice job before issuing another signal.
+
+## References
+
+- [Bash job control basics](https://www.gnu.org/software/bash/manual/html_node/Job-Control-Basics.html)
+- [Bash job control builtins](https://www.gnu.org/software/bash/manual/html_node/Job-Control-Builtins.html)
+- [Bash signals](https://www.gnu.org/software/bash/manual/html_node/Signals.html)
+- [POSIX kill utility](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/kill.html)
+- [POSIX kill function](https://pubs.opengroup.org/onlinepubs/9799919799/functions/kill.html)
+- [POSIX wait](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/wait.html)
+- [GNU Coreutils nohup](https://www.gnu.org/software/coreutils/manual/html_node/nohup-invocation.html)
 
 ## Looking Ahead
 
