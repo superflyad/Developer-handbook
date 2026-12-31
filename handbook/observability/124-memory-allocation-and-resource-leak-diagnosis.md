@@ -229,6 +229,59 @@ Use structured ownership constructs such as context managers, `defer`, `finally`
 
 An increasing descriptor count can be the clearest evidence even when heap profiles are inconclusive.
 
+### Practice: measure a handle or descriptor through cleanup
+
+A preview worker creates pipes while handling requests. Its Python heap does not show whether those pipe endpoints are still open. Predict how the current process's operating-system count changes after creating eight pipes, after creating eight more, and after closing all of them.
+
+Run this Python 3 fixture on Windows or Linux with procfs available. It inspects only its own process and registers cleanup for both ends of every pipe.
+
+```python
+from contextlib import ExitStack
+import os
+import sys
+
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.GetProcessHandleCount.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel.GetProcessHandleCount.restype = wintypes.BOOL
+
+    def open_count():
+        count = wintypes.DWORD()
+        if not kernel.GetProcessHandleCount(kernel.GetCurrentProcess(), ctypes.byref(count)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return count.value
+
+elif sys.platform.startswith("linux"):
+    def open_count():
+        return len(os.listdir("/proc/self/fd"))
+
+else:
+    raise SystemExit("The lab needs Windows or Linux with procfs.")
+
+baseline = open_count()
+with ExitStack() as owned:
+    for batch in range(2):
+        for _ in range(8):
+            reader, writer = os.pipe()
+            owned.callback(os.close, reader)
+            owned.callback(os.close, writer)
+        print(f"After batch {batch + 1}: {open_count()} open resources")
+    held = open_count()
+
+released = open_count()
+assert held > baseline and released < held
+print(f"Baseline={baseline}, held={held}, after cleanup={released}")
+```
+
+Each started pipe contributes two owned endpoints. Windows counts process handles of several types. Linux enumerates file descriptors and may also see the descriptor used for the enumeration. Compare equivalent measurements at the same lifecycle points on the same host. In a service with other live activity, repeated growth after request cleanup calls for checking resource owners and creation paths, alongside heap measurements.
+
+[Microsoft's GetProcessHandleCount documentation](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesshandlecount) defines the Windows reading. The [Linux proc file descriptor manual](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html) explains the corresponding entries on Linux. See [Chapter 45](../operating-systems/45-interprocess-communication-and-coordination.md) for how pipe protocol behavior depends on closing all writer endpoints.
+
 ## 14. Diagnose thread, task, and connection leaks
 
 Execution units and connections consume stacks, runtime metadata, buffers, descriptors, and downstream capacity. Track:
