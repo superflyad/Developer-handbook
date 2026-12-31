@@ -314,7 +314,7 @@ USER 65532:65532
 ENTRYPOINT ["python", "-m", "src.main"]
 ```
 
-This Dockerfile has no fallback for either base image, so it skips the build check that requires a default for global `FROM` arguments. It keeps the other checks enabled. Supply both reviewed references to the check and the build. Replace the illustrative source label with the canonical repository.
+This Dockerfile has no fallback for either base image, so it skips the build check that requires a default for global `FROM` arguments. It keeps the other checks enabled. Supply both reviewed references to the check and the build. Set `BUILDX_BUILDER` to an approved builder with OCI exporter support, such as one using the `docker-container` driver. Replace the illustrative source label with the canonical repository.
 
 ```bash
 set -euo pipefail
@@ -324,11 +324,13 @@ if [[ ! ${BUILD_IMAGE:-} =~ @sha256:[a-f0-9]{64}$ ||
   printf 'Both base images must be supplied with SHA-256 digests\n' >&2
   exit 64
 fi
+: "${BUILDX_BUILDER:?set BUILDX_BUILDER to a builder with OCI exporter support}"
 
 revision="$(git rev-parse HEAD)"
 source_date_epoch="$(git show -s --format=%ct "$revision")"
 
 build_arguments=(
+  --builder "$BUILDX_BUILDER"
   --platform linux/amd64
   --build-arg "BUILD_IMAGE=$BUILD_IMAGE"
   --build-arg "RUNTIME_IMAGE=$RUNTIME_IMAGE"
@@ -657,6 +659,7 @@ A reproducible image still needs distribution names, immutable registry identity
 - [Docker build cache invalidation](https://docs.docker.com/build/cache/invalidation/)
 - [Docker build checks](https://docs.docker.com/reference/build-checks/)
 - [Docker build check: Default arguments in `FROM`](https://docs.docker.com/reference/build-checks/invalid-default-arg-in-from/)
+- [Docker Buildx: OCI exporter and driver requirements](https://docs.docker.com/build/exporters/oci-docker/)
 - [pip: Download distributions for offline installation](https://pip.pypa.io/en/stable/cli/pip_download/)
 - [pip: Hash-checking mode and built wheel caches](https://pip.pypa.io/en/stable/topics/secure-installs/)
 - [Reproducible Builds: `SOURCE_DATE_EPOCH`](https://reproducible-builds.org/specs/source-date-epoch/)
