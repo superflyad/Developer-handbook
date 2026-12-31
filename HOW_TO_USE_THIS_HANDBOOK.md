@@ -77,6 +77,16 @@ Learn → Refine → Publish → Apply → Revisit
 
 Raw discussion should not be copied directly into the handbook. A chapter is published only after it is coherent, technically accurate, and useful without the surrounding conversation.
 
+## Record the edition used for a practice
+
+Record the chapter title, practice heading, manuscript revision, and runtime or tool version when you share a result. That gives another reader the instructions you followed and the environment where you ran them.
+
+- For a downloadable book, open the matching release in the [release list](https://github.com/superflyad/Developer-handbook/releases) and find the accompanying publication manifest. Record its `source_revision` and the release tag.
+- For the web edition, record the chapter URL and the `source_revision` from the [site build metadata](https://superflyad.github.io/Developer-handbook/site-build.json). The website follows new publication runs, so record the revision when you run the practice.
+- For a checkout, use `git rev-parse HEAD`. If you modified the example, keep the diff or describe the changed input alongside the revision.
+
+When a result differs between editions, compare the practice text at those revisions first. Then compare the tool version and configuration that affect the observed behavior. Include enough of the setup and output for someone else to distinguish a manuscript change from a runtime change.
+
 ## Source of truth
 
 Markdown in this repository is canonical. Generated PDFs, Word documents, ebooks, or websites are distribution formats and should not be edited independently.
