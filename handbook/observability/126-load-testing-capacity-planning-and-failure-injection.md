@@ -121,6 +121,7 @@ import http from 'k6/http';
 const users = Number(__ENV.LAB_VUS);
 export const options = {
   discardResponseBodies: true,
+  summaryTrendStats: ['p(95)'],
   scenarios: {
     fixed: {
       executor: 'constant-arrival-rate', rate: 20, timeUnit: '1s',
@@ -138,6 +139,7 @@ export function handleSummary(data) {
   const result = {
     completed: metrics.iterations.values.count,
     requests: metrics.http_reqs.values.count,
+    p95_ms: metrics.http_req_duration.values["p(95)"],
     dropped: metrics.dropped_iterations?.values.count ?? 0,
     failed: metrics.http_req_failed.values.rate,
   };
@@ -170,14 +172,14 @@ with TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), Sl
 
 for label, result in [("one", narrow), ("eight", wider)]:
     scheduled = result["completed"] + result["dropped"]
-    print(f"{label} virtual users: {result}, accounted starts={scheduled}")
+    print(f"{label} virtual users: {result}, accounted arrivals={scheduled}")
     assert result["failed"] == 0
     assert result["requests"] == result["completed"]
 assert narrow["dropped"] > 0
 assert wider["completed"] > narrow["completed"]
 ```
 
-The one-user run drops scheduled work before any HTTP request can be sent for those iterations. A clean HTTP status report speaks only for work that reached the endpoint. The eight-user run can start more work at the same nominal arrival rate. A 20-per-second rate for three seconds targets about 60 starts. In observed runs, the count at the measurement boundary varied by one. Consult [k6's constant-arrival-rate executor](https://grafana.com/docs/k6/latest/using-k6/scenarios/executors/constant-arrival-rate/) and [dropped iteration metric](https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/dropped-iterations/) when distinguishing generator limits from a slow system that keeps all generator workers busy.
+The one-user run drops scheduled work before any HTTP request can be sent for those iterations. HTTP statuses and p95 latency describe requests the generator sent. Compare p95 for both trials alongside their very different counts of dropped work. The eight-user run can start more work at the same nominal arrival rate. A 20-per-second rate for three seconds targets about 60 starts. In observed runs, the count at the measurement boundary varied by one. Consult [k6's constant-arrival-rate executor](https://grafana.com/docs/k6/latest/using-k6/scenarios/executors/constant-arrival-rate/) and [dropped iteration metric](https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/dropped-iterations/) when distinguishing generator limits from a slow system that keeps all generator workers busy.
 
 The fixture checks that each completed iteration accounts for one request. With enough grace time for started work to finish, completed plus dropped gives the observed total. Compare that total with the nominal rate and duration without assuming their product is an exact event count. A real test should also account for client timeouts, interrupted iterations, and work that is still in flight when measurement stops.
 
