@@ -629,6 +629,54 @@ Before relying on a new regression test, introduce a plausible local defect and 
 
 Tests can expose a partial effect, but safe continuation requires the automation to know what operation it is performing and which durable transitions occurred. Chapter 74 designs idempotency, checkpoints, bounded retries, reconciliation, and recovery.
 
+### Practice: verify that a database fixture enforces its contract
+
+A test says a job can reference an existing report, but it never tries a missing report. Check the actual enforcement in the test connection before taking the suite as evidence. This fixture uses Python 3.11+ and a temporary SQLite database.
+
+```python
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+INSERT = "INSERT INTO jobs (id, report_id) VALUES (?, ?)"
+
+with TemporaryDirectory() as directory:
+    db = Path(directory) / "jobs.db"
+    with closing(sqlite3.connect(db)) as setup:
+        setup.executescript(
+            """
+            CREATE TABLE reports (id TEXT PRIMARY KEY);
+            CREATE TABLE jobs (id TEXT PRIMARY KEY, report_id TEXT REFERENCES reports(id));
+            INSERT INTO reports VALUES ('r17');
+            """
+        )
+        setup.commit()
+
+    with closing(sqlite3.connect(db)) as unchecked:
+        unchecked.execute("PRAGMA foreign_keys = OFF")
+        unchecked.execute(INSERT, ("j1", "missing"))
+        assert unchecked.execute("SELECT report_id FROM jobs").fetchone() == ("missing",)
+        unchecked.rollback()
+
+    with closing(sqlite3.connect(db)) as checked:
+        checked.execute("PRAGMA foreign_keys = ON")
+        assert checked.execute("PRAGMA foreign_keys").fetchone() == (1,)
+        try:
+            checked.execute(INSERT, ("j1", "missing"))
+        except sqlite3.IntegrityError as error:
+            assert error.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
+            checked.rollback()
+        else:
+            raise AssertionError("orphan insert succeeded with enforcement enabled")
+        checked.execute(INSERT, ("j2", "r17"))
+        checked.commit()
+        assert checked.execute("SELECT id, report_id FROM jobs").fetchall() == [("j2", "r17")]
+        print("enforced connection rejected the orphan and accepted the valid reference")
+```
+
+[SQLite documents how to enable foreign-key enforcement on a connection](https://sqlite.org/foreignkeys.html#fk_enable). The unchecked insertion was rolled back in the fixture. A test that depends on foreign keys should create its connections through the same initialization path it is trying to verify. For another database engine, repeat the rejected and accepted cases with that engine's deployment settings.
+
 ## References
 
 - [Python `unittest` documentation](https://docs.python.org/3.14/library/unittest.html)
