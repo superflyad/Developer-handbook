@@ -377,6 +377,19 @@ Chapters 37–49 are drafted, one chapter per commit with its own table-of-conte
 
 Part V follows data from one process to another across local, routed, and cloud networks. It builds from frames and addressing to application protocols, security boundaries, and evidence-driven troubleshooting.
 
+### Choose a starting point
+
+If you are learning the stack, start with the [loopback HTTP experiment](handbook/networking/50-a-packets-journey-through-the-network-stack.md#practical-observation). Predict what the TCP connection and HTTP response will show before running it. Continue in chapter order to see which additional observations a remote path requires.
+
+| What you see at work | Start here | Bring this evidence to the next step |
+| --- | --- | --- |
+| A name is missing, points somewhere unexpected, or resolves differently for another client | [DNS and name resolution](handbook/networking/55-dns-and-name-resolution.md), then [selected routes](handbook/networking/54-routing-gateways-and-path-selection.md) | Record the exact name, address family, and resolver context. For one returned address, record the selected interface and next hop. |
+| A service cannot accept a connection, or messages arrive incomplete | [Socket ownership](handbook/networking/56-sockets-ports-and-endpoint-ownership.md), then [UDP boundaries](handbook/networking/57-udp-datagrams-and-message-boundaries.md) or [TCP framing](handbook/networking/58-tcp-reliability-flow-control-and-connection-state.md) | Record the listener tuple and its owner. Compare the actual receive result with the transport and message framing the application expects. |
+| The connection reaches a service but identity verification fails | [TLS service identity](handbook/networking/60-tls-certificates-and-public-key-trust.md) or [SSH host identity](handbook/networking/61-ssh-tunnels-and-remote-access-boundaries.md) | Record the requested name, actual endpoint, client trust context, and exact error. |
+| The request reaches an HTTP endpoint and returns an unexpected status | [HTTP semantics](handbook/networking/59-http-semantics-and-api-behavior.md), then [intermediary evidence](handbook/networking/62-firewalls-nat-proxies-and-traffic-distribution.md) | Record the method, destination, status, and request ID. Identify which component generated the response before assigning ownership. |
+
+Close the exercise with the [incident handoff](handbook/networking/63-a-complete-network-troubleshooting-workflow.md#practical-observation). You should be able to name the highest boundary your evidence reaches, the missing observation, and who has access to it. The loopback labs need Python 3.10 or later. Use the diagnostic commands for your operating system when applying the same workflow to a service.
+
 ### Phase 1: Local delivery and internetworking
 
 #### Chapter 50: A Packet's Journey Through the Network Stack
