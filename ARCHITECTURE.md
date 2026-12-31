@@ -316,7 +316,7 @@ The website build also generates `llms.txt` from that navigation. It points to t
 
 `scripts/build_book.py` assembles the reader-facing front matter, Chapters 1–129, and Engineering Patterns appendix into one revision-identified source, rewrites internal links to stable anchors, and emits a source-and-artifact hash manifest. CI renders standalone HTML, EPUB, DOCX, and PDF previews from that source.
 
-Changes pushed to `main` validate Markdown, build both publication paths, and deploy the website through GitHub Pages. Version tags invoke the release workflow, which rebuilds the five downloadable formats, records checksums, and attaches permanent artifacts to the corresponding GitHub Release.
+Changes pushed to `main` validate Markdown, build both publication paths, and deploy the website through GitHub Pages. Version tags invoke the release workflow, which rebuilds the five downloadable formats, records checksums, and attaches permanent artifacts to the corresponding GitHub Release. A version with a prerelease suffix, such as `v2.0.0-rc.1`, is published as a GitHub prerelease. The latest stable download continues to point to the stable edition.
 
 Verify the actual downloads after a release appears on GitHub. With the release tag fetched locally, download the assets into a fresh directory and check them against the tag.
 
