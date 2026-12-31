@@ -403,6 +403,27 @@ Predict which child shell reads an explicit interactive startup file, which read
 
 The first shell reads the supplied interactive startup file. The second reads `BASH_ENV` even though `--noprofile` and `--norc` were passed. The third receives no `BASH_ENV` and all three inherit `INHERITED`. If you run the example without a terminal, the interactive child may report that job control is unavailable.
 
+### Practice: compare an inherited setting with a startup override
+
+A runner starts a shell and a tool reads a different setting than it does locally. First identify the value the shell inherited. Then test whether a startup file overrides it. Run the Bash fixture in a disposable directory.
+
+```bash
+printf '%s\n' 'export HANDBOOK_FIXTURE_SOURCE=startup-file' > fixture-startup.sh
+env -u BASH_ENV HANDBOOK_FIXTURE_SOURCE=parent \
+  bash --noprofile --norc -c 'printf "%s\n" "$HANDBOOK_FIXTURE_SOURCE"'
+HANDBOOK_FIXTURE_SOURCE=parent BASH_ENV="$PWD/fixture-startup.sh" \
+  bash --noprofile --norc -c 'printf "%s\n" "$HANDBOOK_FIXTURE_SOURCE"'
+```
+
+Use a disposable PowerShell 7 process for the matching inheritance check.
+
+```powershell
+$env:HANDBOOK_FIXTURE_SOURCE = 'parent'
+pwsh -NoProfile -Command '$env:HANDBOOK_FIXTURE_SOURCE'
+```
+
+The Bash cases print `parent` and `startup-file`. The PowerShell child prints `parent`. This fixture supplies the Bash startup file explicitly and starts the PowerShell child without profiles. In a runner diagnosis, record the launch mode, the inherited value, and the startup step that changed it. See [Bash startup behavior](https://www.gnu.org/software/bash/manual/html_node/Bash-Startup-Files.html) and [the PowerShell no-profile option](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_profiles#the-no-profile-parameter).
+
 ## References
 
 - [Bash startup files](https://www.gnu.org/software/bash/manual/html_node/Bash-Startup-Files.html)
