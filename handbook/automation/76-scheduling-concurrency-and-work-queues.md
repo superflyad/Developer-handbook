@@ -661,6 +661,56 @@ It prevents overlapping damage, unbounded backlogs, retry amplification, strande
 
 Run the queue example and compare the explicit-failure and final-expiration tests. Follow the manual clock through both claims of `abandoned` in the final-expiration test. At the first deadline the job can be claimed with a new token. At the second deadline, enqueueing the next job moves the abandoned job to `dead` and makes the slot available. Confirm that acknowledging the expired lease raises `LeaseLost` and that the next claim selects the new job. The test uses no real scheduler or sleep.
 
+### Practice: verify that shutdown drained admitted work
+
+A deployment is stopping a worker. Queue depth is zero. Before calling the worker drained, check whether an admitted job is still running. In this Python 3.11+ fixture a worker pauses after taking the job. No new tasks are admitted during the check.
+
+```python
+from queue import Queue
+from threading import Event, Thread
+
+jobs = Queue()
+jobs.put("r17")
+taken = Event()
+release = Event()
+drainer_started = Event()
+drained = Event()
+completed = []
+
+
+def worker():
+    job = jobs.get()
+    taken.set()
+    release.wait()
+    completed.append(job)
+    jobs.task_done()
+
+
+def wait_for_drain():
+    drainer_started.set()
+    jobs.join()
+    drained.set()
+
+
+worker_thread = Thread(target=worker)
+drainer = Thread(target=wait_for_drain)
+worker_thread.start()
+drainer.start()
+try:
+    assert taken.wait(5) and drainer_started.wait(5)
+    assert jobs.empty() and not drained.is_set()
+    print("waiting queue empty, admitted work still active")
+finally:
+    release.set()
+    worker_thread.join(5)
+    drainer.join(5)
+
+assert drained.is_set() and completed == ["r17"]
+print("r17 completed and the drain returned")
+```
+
+[Python's queue documentation](https://docs.python.org/3.14/library/queue.html#queue.Queue.join) describes the unfinished-task count used by `join`. In this fixture the consumer records completion before calling `task_done`. A remote work queue has its own acknowledgement and ownership rules. During shutdown, verify that admission stopped, then use the actual completion or durable handoff signal for each in-flight job. Connect that signal to the [rollout verification](77-a-complete-ci-cd-automation-lifecycle.md) before terminating a worker group.
+
 ## Looking Ahead
 
 Part VI now has stable code, evidence, recovery, build, schedule, and ownership boundaries. Chapter 77 integrates them into a complete CI/CD lifecycle that builds once, promotes immutable artifacts, constrains credentials and environments, and preserves rollback evidence.
