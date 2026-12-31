@@ -587,6 +587,79 @@ If digests differ, unpack metadata and locate the first differing object. Do not
 
 Record the comparison as evidence. A one-time local match does not prove every supported platform and builder remains reproducible.
 
+### Practice: isolate a timestamp difference in an OCI image
+
+Use an approved OCI-capable Buildx builder with BuildKit 0.13 or later. Set `BUILDX_BUILDER` to the builder name. The example builds a single-platform `scratch` image containing one file. It varies only the file's modification time and uses a fixed `SOURCE_DATE_EPOCH`. A second comparison enables the OCI exporter's `rewrite-timestamp` option. The exercise exports locally and performs no image push. [BuildKit reproducibility controls](https://github.com/moby/buildkit/blob/master/docs/build-repro.md) · [Docker OCI exporter](https://docs.docker.com/build/exporters/oci-docker/).
+
+Save as `test_image_timestamps.py`:
+
+```python
+import json
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+from tempfile import TemporaryDirectory
+import unittest
+
+
+EPOCH = 1_700_000_000
+
+
+def image_identities(archive: Path) -> tuple[str, str, tuple[str, ...]]:
+    with tarfile.open(archive, "r:") as image:
+        def read_json(name):
+            with image.extractfile(name) as contents:
+                return json.load(contents)
+
+        document = read_json("index.json")
+        while "manifests" in document:
+            descriptor, = document["manifests"]
+            document = read_json("blobs/" + descriptor["digest"].replace(":", "/"))
+        manifest_digest = descriptor["digest"]
+        config_digest = document["config"]["digest"]
+        config = read_json("blobs/" + config_digest.replace(":", "/"))
+        return manifest_digest, config_digest, tuple(config["rootfs"]["diff_ids"])
+
+
+class TimestampTests(unittest.TestCase):
+    def test_fixed_epoch_and_export_rewrite_normalize_file_mtime(self):
+        builder = os.environ.get("BUILDX_BUILDER")
+        self.assertTrue(builder, "Set BUILDX_BUILDER to an approved OCI-capable builder")
+        with TemporaryDirectory(prefix="handbook-image-time-") as directory:
+            workspace = Path(directory)
+            context = workspace / "context"
+            context.mkdir()
+            (context / "Dockerfile").write_text(
+                "FROM scratch\nCOPY payload.txt /payload.txt\n", encoding="utf-8"
+            )
+            payload = context / "payload.txt"
+            payload.write_bytes(b"the same contents\n")
+
+            def build(label: str, seconds: int, rewrite: bool):
+                os.utime(payload, (seconds, seconds))
+                archive = workspace / f"{label}.tar"
+                export = f"type=oci,dest={archive},rewrite-timestamp={str(rewrite).lower()}"
+                subprocess.run(
+                    ["docker", "buildx", "build", "--builder", builder,
+                     "--platform", "linux/amd64", "--no-cache", "--network=none",
+                     "--provenance=false", "--sbom=false",
+                     "--build-arg", f"SOURCE_DATE_EPOCH={EPOCH}",
+                     "--output", export, str(context)],
+                    check=True, timeout=90,
+                )
+                return image_identities(archive)
+
+            raw_a = build("raw-a", EPOCH + 100, False)
+            raw_b = build("raw-b", EPOCH + 200, False)
+            self.assertNotEqual(raw_a[2], raw_b[2], "expected different layer DiffIDs")
+            fixed_a = build("fixed-a", EPOCH + 100, True)
+            fixed_b = build("fixed-b", EPOCH + 200, True)
+            self.assertEqual(fixed_a, fixed_b)
+```
+
+Run `python -m unittest -v test_image_timestamps.py`. The raw builds should differ in the DiffID of the uncompressed layer. With the timestamp rewrite, compare the platform manifest, image configuration, and DiffIDs. The fixture disables provenance and SBOM attachments for this identity comparison. In a release build, retain the required attestations and check their subject and contents separately.
+
 ## Common Misconceptions
 
 - “Pinning a base digest keeps the image secure.” It preserves identity and requires a separate update process.
