@@ -1,6 +1,6 @@
 # Chapter 57: UDP, Datagrams, and Message Boundaries
 
-The User Datagram Protocol (UDP) adds ports, length, and integrity checking to IP while preserving message boundaries. It does not establish a connection, guarantee delivery, order messages, prevent duplicates, or control congestion for the application.
+The User Datagram Protocol (UDP) adds ports, a length field, and a checksum field to IP while preserving message boundaries. UDP leaves connection setup, delivery guarantees, ordering, duplicate handling, and congestion control to the application protocol or another layer.
 
 The central idea is:
 
@@ -14,7 +14,7 @@ A UDP header contains four fields:
 source port | destination port | length | checksum
 ```
 
-The source port can identify a reply endpoint. The destination port helps the receiving host select a socket. Length describes the UDP header and data. The checksum detects corruption over a pseudo-header, UDP header, and payload under protocol rules.
+The source port can identify a reply endpoint. The destination port helps the receiving host select a socket. Length describes the UDP header and data. When used, the checksum detects corruption across a pseudo-header, the UDP header, and the payload. In IPv4, a zero checksum field means the sender omitted the checksum. IPv6 requires it in ordinary use, with narrowly specified exceptions for certain tunnels.
 
 The minimal design avoids TCP's connection and stream machinery. That is useful for request-response exchanges, real-time media, discovery, multicast, and sophisticated protocols such as QUIC that implement their own transport behavior. It also transfers substantial responsibility to protocol designers.
 
@@ -22,9 +22,9 @@ Minimal does not mean inherently fast, safe, or appropriate. An application can 
 
 ## 2. One datagram retains one message boundary
 
-Each UDP send creates one datagram. A receive operation returns at most one datagram and normally reports its source endpoint. Two sends do not merge into one UDP message, and one received datagram is not delivered as a sequence of stream reads.
+In ordinary UDP socket use, a successful send submits one datagram for delivery. A receive operation reads at most one datagram and normally reports its source endpoint. The receiver sees separate messages even when multiple datagrams are queued.
 
-The receiving buffer still matters. If the application supplies a buffer smaller than the datagram, APIs can report truncation or discard the remainder under platform semantics. The next receive gets the next datagram, not the missing tail of the prior one.
+If the buffer passed to `recvfrom` is too small, the call can return a truncated prefix or report a message-size error, depending on the operating system. The excess bytes are discarded. The next receive reads the next datagram.
 
 Applications must define the bytes inside each message:
 
@@ -187,7 +187,37 @@ It prevents retry storms, fragmentation failures, silent duplicate effects, and 
 
 ## Practical Observation
 
-Inspect the UDP endpoints owned by your current user and select one understood application if available. Record its local address, port, process, and whether a peer is configured. Identify how its application protocol handles timeout, duplicate, message size, and authentication from documentation; do not send arbitrary test datagrams.
+Observe what happens when a receive buffer is smaller than a datagram. Save this as `udp-boundary.py` and run it with Python 3.10 or later. Both sockets are bound to IPv4 loopback and the operating system assigns their ports.
+
+```python
+import socket
+
+with (
+    socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver,
+    socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender,
+):
+    receiver.bind(("127.0.0.1", 0))
+    sender.bind(("127.0.0.1", 0))
+    receiver.settimeout(2)
+    destination = receiver.getsockname()
+
+    sender.sendto(b"hello world", destination)
+    try:
+        data, _ = receiver.recvfrom(4)
+        print(f"First receive: {data!r}")
+    except OSError as error:
+        if getattr(error, "winerror", None) != 10040:
+            raise
+        print("First receive: WSAEMSGSIZE")
+
+    sender.sendto(b"ok", destination)
+    data, source = receiver.recvfrom(4)
+    assert data == b"ok"
+    assert source == sender.getsockname()
+    print(f"Next datagram: {data!r}")
+```
+
+Expect either the prefix `b'hell'` or, on Windows, the Winsock message-size error. The next read should print `b'ok'` from the new datagram. The remainder of the first message is gone in both cases. Choose a receive-buffer size that can hold your protocol's largest allowed message, and handle any reported truncation as a failed message.
 
 ## Looking Ahead
 
@@ -199,3 +229,5 @@ UDP delegates reliability upward. Chapter 58 examines TCP's different choice: co
 - [RFC 8085: UDP Usage Guidelines](https://www.rfc-editor.org/rfc/rfc8085)
 - [RFC 8899: Datagram Packetization Layer Path MTU Discovery](https://www.rfc-editor.org/rfc/rfc8899)
 - [Linux `udp(7)`](https://man7.org/linux/man-pages/man7/udp.7.html)
+- [Microsoft Winsock: `recvfrom`](https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-recvfrom)
+- [Python: `socket.recvfrom`](https://docs.python.org/3/library/socket.html#socket.socket.recvfrom)
