@@ -22,7 +22,7 @@ OUTPUT = BUILD / "site"
 CONFIG = BUILD / "mkdocs.generated.yml"
 PROJECT_URL = "https://github.com/superflyad/Developer-handbook"
 SITE_URL = "https://superflyad.github.io/Developer-handbook/"
-RAW_SOURCE_URL = "https://raw.githubusercontent.com/superflyad/Developer-handbook/main"
+RAW_SOURCE_URL = "https://raw.githubusercontent.com/superflyad/Developer-handbook"
 
 SECTION = re.compile(r"^## (?P<title>.+?)\s*$")
 LINK = re.compile(r"^\s*(?:[-*]|\d+\.)\s+\[(?P<title>[^]]+)]\((?P<target>[^)]+)\)")
@@ -301,8 +301,14 @@ def write_config(navigation: list[dict[str, object]]) -> None:
     )
 
 
-def write_agent_index(navigation: list[dict[str, object]]) -> None:
+def write_agent_index(navigation: list[dict[str, object]], revision: str | None) -> None:
     """Publish a compact index pointing agents to canonical Markdown sources."""
+    source_url = f"{RAW_SOURCE_URL}/{revision or 'main'}"
+    source_context = (
+        f"These Markdown links use website source revision `{revision}`."
+        if revision
+        else "This build has no Git revision. The Markdown links follow the live main branch."
+    )
     lines = [
         "# The Developer Handbook",
         "",
@@ -310,11 +316,11 @@ def write_agent_index(navigation: list[dict[str, object]]) -> None:
         "",
         "This file is a navigation aid. The linked Markdown chapters are the source of truth.",
         "Check their references for version-sensitive behavior and preserve stated limits in summaries.",
-        "These links follow the live main branch; use a tagged release for a fixed edition.",
+        source_context,
         "",
         f"- [Reader website]({SITE_URL})",
-        f"- [How to use the handbook]({RAW_SOURCE_URL}/HOW_TO_USE_THIS_HANDBOOK.md)",
-        f"- [Complete table of contents]({RAW_SOURCE_URL}/SUMMARY.md)",
+        f"- [How to use the handbook]({source_url}/HOW_TO_USE_THIS_HANDBOOK.md)",
+        f"- [Complete table of contents]({source_url}/SUMMARY.md)",
     ]
     for section in navigation[1:]:
         section_title, entries = next(iter(section.items()))
@@ -323,11 +329,11 @@ def write_agent_index(navigation: list[dict[str, object]]) -> None:
             title, path = next(iter(entry.items()))
             if path in {"SUMMARY.md", "AGENT_EVALUATION.md"}:
                 continue
-            lines.append(f"- [{title}]({RAW_SOURCE_URL}/{quote(path, safe='/')})")
+            lines.append(f"- [{title}]({source_url}/{quote(path, safe='/')})")
     (OUTPUT / "llms.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def write_build_revision() -> Path:
+def write_build_revision() -> tuple[Path, str | None]:
     """Identify the checkout used to build the website."""
     revision = None
     if (ROOT / ".git").exists():
@@ -342,7 +348,7 @@ def write_build_revision() -> Path:
         json.dumps({"source_revision": revision}, indent=2) + "\n",
         encoding="utf-8",
     )
-    return path
+    return path, revision
 
 
 def build() -> None:
@@ -365,8 +371,8 @@ def build() -> None:
         cwd=ROOT,
         check=True,
     )
-    write_agent_index(navigation)
-    revision_record = write_build_revision()
+    revision_record, revision = write_build_revision()
+    write_agent_index(navigation, revision)
     index = OUTPUT / "index.html"
     search = OUTPUT / "search" / "search_index.json"
     favicon = OUTPUT / "assets" / "favicon.svg"
