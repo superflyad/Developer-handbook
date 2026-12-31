@@ -322,6 +322,20 @@ For `https://www.example.com/api/orders/42`, record:
 
 This trace turns “CloudFront is down” into a falsifiable claim. A `502` can arise from edge-to-origin certificate failure, an unreachable origin, a load-balancer response, or the application. Evidence must identify the layer that generated it.
 
+### Practice: follow an old DNS answer through a failover
+
+Use two load balancers in a tabletop scenario. The primary and secondary Route 53 failover records are aliases with target health enabled. Each load balancer has one target group with the default health thresholds. The secondary stays healthy throughout the exercise. The rows are synthetic observations of requests reaching an ALB. Predict which layer supplied each result before reading the last column.
+
+| DNS observation | Load balancer and log evidence | Conclusion to verify |
+| --- | --- | --- |
+| A fresh authoritative answer points to the secondary. The client still uses a cached primary answer. | Every registered primary target is unhealthy. A correlated primary ALB log has `elb_status_code=503` and `target_status_code=503`. | Route 53 has changed new answers, while the existing client still reaches the primary. Its registered targets can receive requests through ALB fail-open. The target returned this 503. |
+| The client reaches the same primary address during a different test. | The matched listener rule forwards to a target group with no registered targets. The ALB log has `elb_status_code=503` and `target_status_code=-`. | The ALB returned the result. The missing target status is consistent with an absent target response. Check the forward action and target registration before inferring a target-side application error. |
+| A later request uses the secondary answer. | The secondary ALB receives the request. A target returns an application response and the business check succeeds. | The observed client recovered. Record the request time, resolver answer and remaining TTL, and the business check. A changed DNS answer alone cannot establish this outcome. |
+
+[Route 53 alias target health](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resource-record-sets-values-failover-alias.html) · [ALB health checks](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html) · [ALB 503 troubleshooting](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-troubleshooting.html#http-503-issues) · [ALB access log fields](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html#access-log-entry-format).
+
+When a target group has customized routing or DNS failover thresholds, record the configured values and the cross-zone setting before predicting its behavior. The threshold is evaluated over the targets the node can use. [ALB unhealthy state actions](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-target-groups.html#unhealthy-state-actions).
+
 ## 22. Observe the delivery path by layer
 
 Combine evidence without flattening it:
