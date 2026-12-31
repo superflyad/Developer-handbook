@@ -9,6 +9,7 @@ body {
   margin: 0 auto;
   max-width: 52rem;
   padding: 2rem 3rem 4rem;
+  padding-inline: clamp(1rem, 5vw, 3rem);
 }
 
 h1,
