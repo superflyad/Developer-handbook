@@ -49,8 +49,8 @@ The `v1.0.0` release was built from the tagged commit `2366046`. Its public mani
 
 | Part | Chapters | Audit queue |
 | --- | --- | --- |
-| Foundations | 1–11 | Chapters 1–3 had initial scoped source work in PRs #17 and #18. Chapters 4–6 received a scoped source pass in PR #21, and Chapters 7–9 in PR #22. Chapters 10–11 are receiving the next pass. A complete claim-by-claim review of Part I remains open. |
-| Unix environment | 12–23 | Chapters 12–13 are receiving an initial source pass. Chapters 14–23 remain queued in [issue #19](https://github.com/superflyad/Developer-handbook/issues/19). |
+| Foundations | 1–11 | Chapters 1–3 had initial scoped source work in PRs #17 and #18. Chapters 4–6 received a scoped source pass in PR #21, Chapters 7–9 in PR #22, and Chapters 10–11 in PR #23. A complete claim-by-claim review of Part I remains open. |
+| Unix environment | 12–23 | Scoped reviews of Chapters 12–21 have merged. Chapters 22–23 are in review under [issue #19](https://github.com/superflyad/Developer-handbook/issues/19). See the evidence table below for tested scope. |
 | Git | 24–36 | Queued. |
 | Operating systems | 37–49 | Queued. |
 | Networking | 50–63 | Chapter 55 had initial scoped source work in PR #17. The part remains queued for a complete review. |
@@ -61,6 +61,15 @@ The `v1.0.0` release was built from the tagged commit `2366046`. Its public mani
 | Observability | 118–129 | Queued. |
 
 The audit is complete only when every chapter has a recorded review scope, evidence for consequential claims, verified or explicitly qualified examples, and no unresolved high-impact accuracy issue. The appendix, introduction, roadmap, and cross-chapter consistency also need a final pass. Existing citations alone do not satisfy this criterion.
+
+### Evidence for the Unix environment review
+
+| Chapters | Scope | Verified examples |
+| --- | --- | --- |
+| 12–13 | Command grammar and path resolution in [PR #24](https://github.com/superflyad/Developer-handbook/pull/24). | POSIX utility conventions, path resolution, and Bash versus Zsh expansion were reviewed against primary sources. |
+| 14–16 | [Safe file replacement](https://github.com/superflyad/Developer-handbook/pull/32), [file discovery](https://github.com/superflyad/Developer-handbook/pull/34), and [text search](https://github.com/superflyad/Developer-handbook/pull/35). | Git Bash exercised staged publication and recovery, pruning and pathname handoff, and match, no-match, and input-error statuses. POSIX filesystem and BSD-specific behavior were reviewed by reference. |
+| 17–18 | [Text representation and validation](https://github.com/superflyad/Developer-handbook/pull/36) and [shell expansion and redirection](https://github.com/superflyad/Developer-handbook/pull/37). | Git Bash exercised malformed records, argument counts, descriptor routing, and clobber behavior. Python's CSV reader preserved the quoted delimiter in the comparison fixture. |
+| 19–21 | [Job identity and status](https://github.com/superflyad/Developer-handbook/pull/38), [directory permissions](https://github.com/superflyad/Developer-handbook/pull/39), and [package provenance](https://github.com/superflyad/Developer-handbook/pull/40). | Git Bash retained child completion and PID-directed signal status. Ubuntu CI reproduced read versus search permissions. WinGet listed the installed package and its candidate update. The native interactive job-control example and package commands for APT, DNF, and Homebrew were reviewed by reference. |
 
 ## Delivery review after the content audit
 
