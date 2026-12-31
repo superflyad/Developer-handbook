@@ -174,6 +174,65 @@ Possible remedies include:
 
 Do not fix it with a post-commit alert if the invariant must never be false. Detection and compensation are appropriate only when temporary violation is explicitly allowed.
 
+### Practice: compare write skew across PostgreSQL isolation levels
+
+The roster must keep at least one active reviewer. Two reviewers each see two active rows and decide to deactivate themselves. Predict the results under PostgreSQL Repeatable Read and Serializable.
+
+Use Docker on a trusted local development machine. Start a disposable PostgreSQL 18.7 container with a stock image, no host port, and scratch data owned by the container. If the name is in use, choose a fresh name and use it in every command. The initialization password below is for this lab.
+
+```bash
+docker run --detach --rm --name handbook-postgres-skew --network none \
+  --env POSTGRES_PASSWORD=local-roster-lab \
+  postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
+```
+
+After startup, open the same `psql` command in two terminals named A and B. A successful connection confirms that the database is ready.
+
+```bash
+docker exec -it handbook-postgres-skew psql -X -U postgres -d postgres
+```
+
+In terminal A, create the initial roster. In both terminals, run `\set VERBOSITY verbose` so a database error includes its SQLSTATE.
+
+```sql
+CREATE TABLE reviewers (
+    name text PRIMARY KEY,
+    active boolean NOT NULL
+);
+INSERT INTO reviewers VALUES ('ada', true), ('jo', true);
+```
+
+Run the next block in A, then in B. Wait until both return `2` before making either update.
+
+```sql
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT count(*) FROM reviewers WHERE active;
+```
+
+Run this update in A and leave its transaction open.
+
+```sql
+UPDATE reviewers SET active = false WHERE name = 'ada';
+```
+
+Run this update in B.
+
+```sql
+UPDATE reviewers SET active = false WHERE name = 'jo';
+```
+
+Commit in A and then in B. After both commits, run the read below in A. Both updates committed and the count is `0`.
+
+```sql
+SELECT count(*) FROM reviewers WHERE active;
+```
+
+Reset the fixture in A with `UPDATE reviewers SET active = true;` and repeat the same schedule with `BEGIN ISOLATION LEVEL SERIALIZABLE;` in both terminals. One transaction fails with SQLSTATE `40001`. If a transaction aborts during an update, end that transaction with `ROLLBACK;`. After the other transaction commits, the final count is `1`. On a retry, begin a new transaction and read the count again. With one active reviewer, the decision is to keep that reviewer active.
+
+Use `\q` in both terminals and run `docker stop handbook-postgres-skew`. Docker removes the lab container and its anonymous data volume when it stops.
+
+[PostgreSQL's isolation documentation](https://www.postgresql.org/docs/18/transaction-iso.html#XACT-SERIALIZABLE) describes the difference between its Repeatable Read snapshots and Serializable conflict detection. Use the server's [complete-transaction retry guidance](https://www.postgresql.org/docs/18/mvcc-serialization-failure-handling.html) when implementing the rule. The predicate and write decision must both run again. This lab isolates a single database invariant.
+
 ## 11. Separate serializability from real-time order
 
 Serializability says committed transactions have an effect equivalent to some serial order. That order need not respect wall-clock completion between separate transactions.
@@ -201,6 +260,54 @@ For each read path, define:
 DynamoDB, for example, documents eventually and strongly consistent reads for tables and local secondary indexes, while global secondary indexes are eventually consistent. The service name alone does not tell a caller which guarantee a particular read used.
 
 Never make a security or uniqueness decision from a replica whose permitted lag can invalidate it unless the system has another enforcing boundary.
+
+### Practice: distinguish an old read snapshot from a lost commit
+
+A board sidebar holds a database read transaction open. Another connection commits a task update, but the sidebar's second read still reports the older revision. Predict what a fresh transaction can see and what happens if the sidebar tries to write while still using its earlier snapshot.
+
+Use Python 3.12 or later to run this SQLite write-ahead logging (WAL) fixture. It creates one disposable database and two independent connections in the same process. Each read below addresses the same row.
+
+```python
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+
+
+def task_version(db):
+    version, = db.execute("SELECT version FROM tasks WHERE task_id = 7").fetchone()
+    return version
+
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "tasks.db"
+    with closing(sqlite3.connect(path, autocommit=True)) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        writer.execute("CREATE TABLE tasks (task_id INTEGER PRIMARY KEY, version INTEGER)")
+        writer.execute("INSERT INTO tasks VALUES (7, 17)")
+
+        with closing(sqlite3.connect(path, autocommit=True)) as sidebar:
+            sidebar.execute("BEGIN")
+            assert task_version(sidebar) == 17
+            writer.execute("UPDATE tasks SET version = 18 WHERE task_id = 7")
+            assert task_version(writer) == 18
+            assert task_version(sidebar) == 17
+
+            try:
+                sidebar.execute("UPDATE tasks SET version = 19 WHERE task_id = 7")
+            except sqlite3.OperationalError as error:
+                assert error.sqlite_errorname == "SQLITE_BUSY_SNAPSHOT", error
+                sidebar.execute("ROLLBACK")
+            else:
+                raise AssertionError("Expected the old snapshot to reject the write")
+
+            sidebar.execute("BEGIN")
+            assert task_version(sidebar) == 18
+            sidebar.execute("COMMIT")
+            print("The old snapshot held revision 17; the fresh transaction sees 18.")
+```
+
+The new transaction observes the committed revision without a change to the database contents. [SQLite's isolation manual](https://www.sqlite.org/isolation.html) explains this behavior in WAL mode and the write error when an older snapshot would need to become a writer. End the old transaction and reevaluate the business operation using fresh state before updating again. This example holds a local read snapshot intentionally. In a distributed deployment, replica lag and routing can also yield old reads, and beginning a new transaction on the same lagging replica may still return the older revision.
 
 ## 13. Provide session guarantees where journeys need them
 
