@@ -344,6 +344,32 @@ The logical route entered `shortcut` from the practice directory, so logical nav
 
 Navigation observes and changes process location. Chapter 14 uses that verified context to create, copy, move, and remove filesystem entries safely.
 
+### Practice: inspect path grammar before resolving a name
+
+A configuration file carries paths from multiple platforms. Before resolving one, identify which path grammar describes it. In Python 3.11 or later, compare these Windows spellings without opening any filesystem locations.
+
+```python
+from pathlib import PurePosixPath, PureWindowsPath
+
+examples = (
+    (r"C:work\report.txt", "C:", False),
+    (r"\work\report.txt", "\\", False),
+    (r"C:\work\report.txt", "C:\\", True),
+    (r"\\files.example.test\reports\report.txt", "\\\\files.example.test\\reports\\", True),
+)
+for spelling, anchor, absolute in examples:
+    path = PureWindowsPath(spelling)
+    assert (path.anchor, path.is_absolute()) == (anchor, absolute)
+    print(spelling, repr(path.anchor), path.is_absolute())
+
+posix = PurePosixPath(r"C:\work\report.txt")
+assert posix.parts == (r"C:\work\report.txt",) and not posix.is_absolute()
+assert PurePosixPath("/work/report.txt").is_absolute()
+print("POSIX parser kept the Windows-looking spelling as one component")
+```
+
+[Python's pure paths parse platform conventions without performing I/O](https://docs.python.org/3.14/library/pathlib.html#pure-paths). On Windows, `C:work\report.txt` depends on the current directory for drive C. `\work\report.txt` supplies a root but still needs a drive. The fixture classifies names and leaves access, mounts, and existence for the filesystem where they will be used.
+
 ## References
 
 - [Linux manual: `path_resolution(7)`](https://man7.org/linux/man-pages/man7/path_resolution.7.html)
