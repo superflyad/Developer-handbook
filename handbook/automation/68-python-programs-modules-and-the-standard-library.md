@@ -449,6 +449,49 @@ It prevents import-time incidents, duplicated parsing, untestable global state, 
 
 Save the complete command in a disposable directory. Run it with repeated mixed-case names, whitespace-only input, an invalid minimum, and redirected stdout. Import `normalize` from a separate Python process and verify that import emits nothing. Then add the unit test shown above, run it with your test tool or a direct assertion, and delete the directory.
 
+### Practice: check import behavior separately from command execution
+
+A teammate wants to reuse a report formatter from a command module. Verify that importing the formatter stays separate from running the command. This Python 3.11+ fixture observes the directory after both entry points.
+
+```python
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+MODULE = """
+from pathlib import Path
+
+def format_report(count):
+    return f"count={count}\\n"
+
+def main():
+    Path("report.txt").write_text(format_report(4), encoding="utf-8")
+
+if __name__ == "__main__":
+    main()
+"""
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    module = root / "report_tool.py"
+    module.write_text(MODULE, encoding="utf-8")
+    output = root / "report.txt"
+    imported = subprocess.run(
+        [sys.executable, "-B", "-E", "-c",
+         "import report_tool; print(report_tool.format_report(2).strip())"],
+        cwd=root, capture_output=True, text=True, check=True, timeout=5,
+    )
+    assert imported.stdout.strip() == "count=2"
+    assert not output.exists()
+
+    subprocess.run([sys.executable, "-B", "-E", str(module)], cwd=root, check=True, timeout=5)
+    assert output.read_text(encoding="utf-8") == "count=4\n"
+    print("import exposed the formatter; command wrote the report")
+```
+
+[Python documents how a module runs as `__main__`](https://docs.python.org/3.14/library/__main__.html). The assertion on the temporary directory verifies the effect boundary as well as the returned value. When extracting a function during a routine change, add a focused check that the old command still performs its work and the newly importable path leaves external state alone.
+
 ## Looking Ahead
 
 Python structure makes effect boundaries visible. Chapter 69 applies that structure to paths, encodings, JSON and CSV libraries, temporary directories, traversal, metadata, validation, and atomic file replacement.
