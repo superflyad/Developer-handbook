@@ -41,6 +41,8 @@ Common measurements include:
 
 These metrics do not form one portable schema. Windows working set, Linux RSS, macOS footprint, and container memory accounting have different definitions. Read the collector documentation before comparing dashboards.
 
+On Linux, `VmRSS` in `/proc/PID/status` is a quick estimate. Read `/proc/PID/smaps_rollup` when you need a more precise resident estimate or proportional accounting and have access to the process. On Windows, working set measures pageable memory resident in RAM, including relevant shared pages. A process's Private Bytes counter measures memory allocated for that process that cannot be shared. Each counter answers a different question.
+
 Adding each process's resident value double-counts shared pages. Subtracting “free” RAM from total also misses file cache that the system can reclaim. Memory used for useful cache is not inherently wasted.
 
 ## 4. Anonymous and file-backed memory behave differently
@@ -135,7 +137,41 @@ It prevents false capacity alarms, inappropriate process restarts, and optimizat
 
 ## Practical Observation
 
-Choose one non-sensitive process you own and record its virtual and resident or working-set measurements with native tools. Compare that with system memory and explain why the values cannot simply be equated. Do not dump process memory or modify memory limits.
+Save this Python 3 program to a scratch file and run it in a terminal. It pauses before creating a 16 MiB mapping, after mapping, after writing one byte per page, and after releasing the mapping.
+
+```python
+import mmap
+import os
+
+length = 16 * 1024 * 1024
+print(f"Process ID: {os.getpid()}")
+input("Baseline. Measure from a second terminal, then press Enter. ")
+
+with mmap.mmap(-1, length) as region:
+    input("Mapped. Measure again, then press Enter. ")
+    for offset in range(0, length, mmap.PAGESIZE):
+        region[offset] = 1
+    input("Touched each page. Measure again, then press Enter. ")
+
+input("Released. Measure one last time, then press Enter to exit. ")
+```
+
+On Linux, replace the sample number with the displayed process ID and run this at each pause.
+
+```bash
+probe_pid=12345
+grep -E '^(VmSize|VmRSS):' "/proc/$probe_pid/status"
+grep -E '^(Rss|Pss):' "/proc/$probe_pid/smaps_rollup"
+```
+
+On Windows, use the displayed process ID in PowerShell. These values are in bytes.
+
+```powershell
+$probePid = 12345
+Get-Process -Id $probePid | Select-Object Id, VirtualMemorySize64, WorkingSet64, PrivateMemorySize64
+```
+
+Compare changes for the same process over the four phases. In one Windows run, the mapping added 16 MiB of virtual address space and 8 KiB of working set. Touching the pages then added 16 MiB to the working set. The values can shift while you measure due to paging, other allocations, or accounting granularity. Use the direction of the deltas to explain the stages.
 
 ## Looking Ahead
 
@@ -147,3 +183,5 @@ Processes are isolated by default but still need to exchange data and coordinate
 - [Linux `mmap(2)`](https://man7.org/linux/man-pages/man2/mmap.2.html)
 - [Microsoft: Virtual Address Space](https://learn.microsoft.com/en-us/windows/win32/memory/virtual-address-space)
 - [Microsoft: Working Set](https://learn.microsoft.com/en-us/windows/win32/memory/working-set)
+- [Microsoft: `Process.PrivateMemorySize64`](https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.process.privatememorysize64)
+- [Python: Anonymous memory maps](https://docs.python.org/3/library/mmap.html)

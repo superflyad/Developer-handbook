@@ -113,7 +113,7 @@ Generated files are written beneath ignored `build/` directories. See [ARCHITECT
 ## Project information
 
 - **Maintainer:** [Michael Adeniken](https://github.com/superflyad)
-- **Current edition:** [v1.0.0](https://github.com/superflyad/Developer-handbook/releases/tag/v1.0.0)
+- **Current edition:** [Latest stable release](https://github.com/superflyad/Developer-handbook/releases/latest)
 - **License:** [MIT](LICENSE)
 - **Citation:** [CITATION.cff](CITATION.cff)
 - **Support:** [SUPPORT.md](SUPPORT.md)
