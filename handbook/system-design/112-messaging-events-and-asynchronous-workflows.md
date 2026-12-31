@@ -121,6 +121,67 @@ An inbox does not make an external API call atomic. For that, pass a stable idem
 
 Keep inbox retention aligned with replay. Partition and archive it deliberately; an unbounded inbox can become the consumer's largest dataset.
 
+### Practice: replay a delivery after the consumer fails
+
+An event adds one completed assignment to a board projection. The first delivery arrives before the projection row exists. A later delivery should be able to apply the change, and another copy should leave the count where it is. Predict what the inbox should contain after each attempt.
+
+Run this Python 3.12 or later fixture. The receipt and projection live in the same SQLite transaction. The event identity is stable across the three delivery attempts.
+
+```python
+from contextlib import closing
+import sqlite3
+
+
+def consume(db, event_id, board_id):
+    with db:
+        recorded = db.execute(
+            """
+            INSERT INTO inbox (subscriber, event_id) VALUES (?, ?)
+            ON CONFLICT (subscriber, event_id) DO NOTHING
+            """,
+            ("board-projection", event_id),
+        ).rowcount
+        if recorded == 0:
+            return "already_processed"
+        updated = db.execute(
+            "UPDATE boards SET completed = completed + 1 WHERE board_id = ?",
+            (board_id,),
+        ).rowcount
+        if updated != 1:
+            raise LookupError("Board projection is not ready")
+    return "applied"
+
+
+with closing(sqlite3.connect(":memory:", autocommit=False)) as db:
+    with db:
+        db.execute("""
+            CREATE TABLE inbox (
+                subscriber TEXT NOT NULL, event_id TEXT NOT NULL,
+                PRIMARY KEY (subscriber, event_id)
+            )
+        """)
+        db.execute("CREATE TABLE boards (board_id TEXT PRIMARY KEY, completed INTEGER NOT NULL)")
+
+    try:
+        consume(db, "assignment-42", "green-board")
+    except LookupError:
+        assert db.execute("SELECT count(*) FROM inbox").fetchone() == (0,)
+    else:
+        raise AssertionError("The missing board should roll back the receipt")
+
+    with db:
+        db.execute("INSERT INTO boards VALUES ('green-board', 0)")
+    assert consume(db, "assignment-42", "green-board") == "applied"
+    assert consume(db, "assignment-42", "green-board") == "already_processed"
+    assert db.execute("SELECT count(*) FROM inbox").fetchone() == (1,)
+    assert db.execute("SELECT completed FROM boards").fetchone() == (1,)
+    print("One durable receipt and one applied increment.")
+```
+
+If the first attempt committed only the receipt, redelivery would skip an effect that never occurred. Keeping both changes in the same transaction lets the failed attempt roll back and the next attempt apply the effect. A consumer can acknowledge after the local transaction has succeeded. If it loses the broker acknowledgment, another delivery finds the committed receipt. Retain inbox identities for the supported replay horizon and document what happens after that interval.
+
+[SQLite's UPSERT documentation](https://www.sqlite.org/lang_upsert.html) describes the explicitly targeted conflict clause used here. [AWS's transactional outbox guidance](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html) explains why downstream consumers still need a duplicate-handling policy. Effects in another service need their own durable idempotency or reconciliation boundary.
+
 ## 9. State ordering scope precisely
 
 Global ordering restricts parallelism and is rarely required. Useful scopes include:
