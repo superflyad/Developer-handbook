@@ -451,6 +451,65 @@ Resolve indirection before changing authority. A file path may name a symbolic l
 
 [Least Privilege](#least-privilege), [Stable Interfaces](#stable-interfaces), and [Explicit State and Ownership](#explicit-state-and-ownership).
 
+### Practice: match an import to its actual source file
+
+Two invocations print the same module version and return different behavior. Identify the actual module before changing the dependency. This Python 3.11+ fixture creates a temporary virtual environment and two synthetic modules with one version label.
+
+```python
+import json
+import os
+import subprocess
+import venv
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+PROBE = """
+import json
+import report_rules
+
+print(json.dumps([report_rules.__version__, report_rules.__file__, report_rules.limit()]))
+"""
+
+
+def run(command, cwd):
+    return subprocess.check_output(command, cwd=cwd, text=True, timeout=15).strip()
+
+
+def fixture(path, limit):
+    path.write_text(
+        f'__version__ = "1.0"\ndef limit():\n    return {limit}\n',
+        encoding="utf-8",
+    )
+
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    sandbox = root / "environment"
+    checkout = root / "checkout"
+    checkout.mkdir()
+    venv.EnvBuilder(with_pip=False).create(sandbox)
+    python = sandbox / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+    library = Path(run(
+        [str(python), "-I", "-c", 'import sysconfig; print(sysconfig.get_path("purelib"))'],
+        root,
+    ))
+    environment_module = library / "report_rules.py"
+    checkout_module = checkout / "report_rules.py"
+    fixture(environment_module, 100)
+    fixture(checkout_module, 10)
+
+    ordinary = json.loads(run([str(python), "-E", "-c", PROBE], checkout))
+    isolated = json.loads(run([str(python), "-I", "-c", PROBE], checkout))
+    assert ordinary[0] == isolated[0] == "1.0"
+    assert Path(ordinary[1]).resolve() == checkout_module.resolve() and ordinary[2] == 10
+    assert Path(isolated[1]).resolve() == environment_module.resolve() and isolated[2] == 100
+    print("ordinary launch", ordinary[0], ordinary[2])
+    print("isolated launch", isolated[0], isolated[2])
+```
+
+[Python documents the startup path differences between `-E` and `-I`](https://docs.python.org/3.14/using/cmdline.html#cmdoption-I). The isolated launch still uses the temporary environment this fixture created. In a real diagnosis, capture the interpreter and module path from the failing launch before changing its mode. Use [Python environments and packaging](../automation/71-python-environments-dependencies-and-packaging.md) to check the installed artifact separately.
+
 ## Small Tools, Loosely Coupled
 
 ### Intent
