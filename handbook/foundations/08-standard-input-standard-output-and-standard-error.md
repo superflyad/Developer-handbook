@@ -459,6 +459,42 @@ The producer read the request and wrote the expected text to standard output. Th
 
 Standard streams define the interfaces. Chapter 9 explains how the shell connects the standard output of one process to the standard input of another through a real interprocess channel: the pipe.
 
+### Practice: preserve native output bytes through redirection
+
+A native command emits four bytes, including a byte that is invalid on its own in UTF-8. Its diagnostic goes to a separate stream. Use Python 3 in an empty, disposable directory to compare a byte capture with a PowerShell object pipeline.
+
+Save this file as `emit_bytes.py`.
+
+```python
+import sys
+
+sys.stdout.buffer.write(bytes([0, 255, 10, 13]))
+sys.stderr.write("fixture diagnostic\n")
+```
+
+In Bash, redirect both streams and verify the file bytes.
+
+```bash
+python emit_bytes.py > direct.bin 2> diagnostic.txt
+python -c 'from pathlib import Path; assert Path("direct.bin").read_bytes() == bytes([0, 255, 10, 13]); print("direct bytes preserved")'
+```
+
+In PowerShell 7.4 or later, compare direct native stdout redirection with a pipeline that passes the result to a cmdlet.
+
+```powershell
+python emit_bytes.py > direct.bin 2> diagnostic.txt
+python emit_bytes.py 2> diagnostic-text.txt | ForEach-Object { $_ } > through-cmdlet.bin
+$direct = [Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $PWD 'direct.bin')))
+$converted = [Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $PWD 'through-cmdlet.bin')))
+if ($direct -ne '00FF0A0D' -or $converted -eq $direct) {
+    throw 'The observed paths did not produce the expected contrast'
+}
+"direct bytes $direct"
+"through cmdlet $converted"
+```
+
+[PowerShell documents direct native stdout redirection and its byte-stream behavior](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_redirection#redirecting-output-from-native-commands). Record the actual bytes from each path. A cmdlet that handles text or objects has a different contract from a native byte stream. If a later tool consumes a binary artifact, verify the bytes at the handoff.
+
 ## References
 
 - [GNU Bash manual: redirections](https://www.gnu.org/software/bash/manual/html_node/Redirections.html)
