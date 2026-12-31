@@ -149,6 +149,58 @@ A distributed refresh lock needs timeout, ownership, failure, and fencing behavi
 
 Return an explicit failure rather than start unlimited recomputation when neither stale data nor source capacity is safe.
 
+### Practice: collapse one key's fills without blocking another key
+
+Eight requests miss the same board summary while its source read is slow. A ninth request misses a different board. Predict the number of source reads, and whether the second board can complete before the first board's fill returns.
+
+Run this Python 3.11 or later fixture. It uses fixed keys and one event loop. An event holds the first source read open until the other board completes, so the observation does not depend on sleep duration.
+
+```python
+import asyncio
+
+
+async def exercise():
+    keys = ("board-a", "board-b")
+    locks = {key: asyncio.Lock() for key in keys}
+    calls = dict.fromkeys(keys, 0)
+    cached = {}
+    first_read_started = asyncio.Event()
+    release_first_read = asyncio.Event()
+
+    async def read_source(key):
+        calls[key] += 1
+        if key == "board-a":
+            first_read_started.set()
+            await release_first_read.wait()
+        return f"summary for {key}"
+
+    async def get(key):
+        async with locks[key]:
+            if key not in cached:
+                cached[key] = await read_source(key)
+            return cached[key]
+
+    async with asyncio.TaskGroup() as group:
+        waiting = [group.create_task(get("board-a")) for _ in range(8)]
+        try:
+            await asyncio.wait_for(first_read_started.wait(), timeout=2)
+            assert await asyncio.wait_for(get("board-b"), timeout=2) == "summary for board-b"
+            assert calls == {"board-a": 1, "board-b": 1}
+        finally:
+            release_first_read.set()
+
+    assert all(waiter.result() == "summary for board-a" for waiter in waiting)
+    assert calls == {"board-a": 1, "board-b": 1}
+    print(f"Source reads: {calls}")
+
+
+asyncio.run(exercise())
+```
+
+The lock makes the read and fill decision exclusive for one key, and each delayed waiter checks the current cache again after acquiring it. The other key proceeds with its own lock. This fixture models one process and a successful fill. Separate replicas can still issue duplicate reads. A source error can also cause queued waiters to retry in succession, so decide who owns failure, how long others may wait, and how to bound origin work and lock state.
+
+[Python's asyncio synchronization documentation](https://docs.python.org/3/library/asyncio-sync.html#asyncio.Lock) defines the lock's scope. [Meta's ZippyDB proxy case study](https://engineering.fb.com/2026/09/03/core-infra/zgateway-proxy-zippydb-meta/) describes grouping same-key fills to protect the backend. Chapter 114 covers cleanup and timeout evidence when the source remains slow.
+
 ## 10. Distinguish stale-while-revalidate from stale-if-error
 
 **Stale-while-revalidate** allows serving a stale response for a bounded window while one refresh occurs. It improves tail latency and limits miss bursts.
