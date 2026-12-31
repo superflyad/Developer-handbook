@@ -43,6 +43,28 @@ Each release is a usable checkpoint. Close its chapter and publication checks be
 
 The main branch uses squash merging. Keep each qualifying change in its own pull request so its substantive commit reaches the release ancestry. Use the [changelog](CHANGELOG.md) for reader-facing changes and this audit for evidence coverage.
 
+### Verify the second edition
+
+Start at `74a4079` and examine the first-parent history between each adjacent pair of release tags. GitHub's squash commits record the pull request number in the subject. Match each review below to one commit in its release range and check that the final tag contains every earlier tag. Supporting audit, roadmap planning, release metadata, and citation maintenance stay outside the count.
+
+| Release | Qualifying review numbers | Count |
+| --- | --- | ---: |
+| v1.1.0 | #32–#63, excluding the evidence record #56 | 31 |
+| v1.2.0 | #64–#92 | 29 |
+| v1.3.0 | #93 and #95–#126, excluding #104, #110, and #126 | 30 |
+| v1.4.0 | #127–#179, excluding #140, #159, and #171 | 50 |
+| v1.5.0 | #180–#231, excluding #187 and #207 | 50 |
+| v1.6.0 | #232–#266 | 35 |
+| v1.7.0 | #268–#299, excluding #276 | 31 |
+| v1.8.0 | #301–#325 | 25 |
+| v2.0.0-rc.1 | #327–#341 | 15 |
+| v2.0.0 | #343–#347 and #351 | 6 |
+| **Expected total** | One separately reviewable change per qualifying squash commit | **302** |
+
+The v2.0.0 changes [orient readers to the edition](https://github.com/superflyad/Developer-handbook/pull/345), [verify packaged assets before publication](https://github.com/superflyad/Developer-handbook/pull/346), [shorten the offline contents and add a keyboard route to the reader guide](https://github.com/superflyad/Developer-handbook/pull/343), [improve book margins on narrow screens](https://github.com/superflyad/Developer-handbook/pull/344), [improve homepage contrast in both themes](https://github.com/superflyad/Developer-handbook/pull/347), and [keep the first printed guide row beside its heading](https://github.com/superflyad/Developer-handbook/pull/351).
+
+The local Chromium review followed the keyboard guide link and its next tab stop, checked 320- and 1,024-pixel reading widths, and measured the primary reading action and cover caption in both themes. The release packaging check accepted a complete disposable package and rejected a sample whose book bytes changed after checksums were written. The local print check kept the first route row beside its heading and kept all 24 fixture rows intact across four printed pages with repeated column headings. These observations cover the named controls, links, print layout, and package behavior. Verify the live revision, tag ancestry, and downloaded package again at publication.
+
 ### Provenance of the first edition
 
 The `v1.0.0` release was built from the tagged commit `2366046`. Its public manifest records `1677460`, the revision from which GitHub Actions was dispatched. These revisions contain the same canonical manuscript files. Future release jobs pass the checked-out tag revision and date directly to the build and verify both values in the manifest before uploading. See the [first edition workflow run](https://github.com/superflyad/Developer-handbook/actions/runs/41322816340).
