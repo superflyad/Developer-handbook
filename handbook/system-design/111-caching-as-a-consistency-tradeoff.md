@@ -106,6 +106,54 @@ Mitigations include versioned cache entries, compare-before-populate, delayed se
 
 Document writers outside the application. A migration or administrative tool that bypasses invalidation can keep stale data alive until TTL.
 
+### Practice: reject a cache fill that arrives after invalidation
+
+A board-summary reader starts a fill for revision 41. While it waits, an update commits revision 42 and the cache receives the invalidation. The old response then arrives at an empty cache slot. Predict what happens if the population check compares only with the current cached value. An empty slot has lost the version needed to reject revision 41.
+
+Use this Python 3.10 or later fixture for a single board summary. It retains the highest known revision separately from the disposable value.
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass
+class BoardCache:
+    minimum_revision: int = 0
+    value: tuple[int, str] | None = None
+
+    def invalidate(self, committed_revision):
+        self.minimum_revision = max(self.minimum_revision, committed_revision)
+        if self.value is not None and self.value[0] < self.minimum_revision:
+            self.value = None
+
+    def fill(self, revision, summary):
+        if revision < self.minimum_revision:
+            return False
+        self.minimum_revision = revision
+        self.value = (revision, summary)
+        return True
+
+
+cache = BoardCache()
+stalled_fill = (41, "Unassigned")
+cache.invalidate(42)
+assert cache.value is None
+assert not cache.fill(*stalled_fill)
+assert cache.fill(42, "Assigned to Riley")
+cache.invalidate(41)
+assert cache.value == (42, "Assigned to Riley")
+cache.value = None  # Eviction of the payload preserves the revision boundary.
+assert not cache.fill(*stalled_fill)
+assert cache.fill(43, "Assigned to Sam")
+cache.invalidate(42)
+assert cache.value == (43, "Assigned to Sam")
+print(f"current cache revision: {cache.value[0]}")
+```
+
+The stale fill is rejected both after invalidation and after payload eviction. An out-of-order invalidation cannot lower the minimum revision or remove a newer value. Test the same schedule against your cache, including whether the comparison and state update are atomic. Define how revision metadata survives eviction and restart, or how the fill consults authoritative state when that metadata is unavailable. Its retention needs to cover periods when in-flight reads or lagging replicas can still supply stale revisions.
+
+The fixture assumes strictly increasing revisions for source updates to this one identity and a payload captured consistently with its revision. It controls ordering after the cache observes an invalidation or a newer fill. Delayed or lost invalidations still need a freshness policy and evidence. See [Meta Engineering's account of cache fill and invalidation races](https://engineering.fb.com/2022/06/08/core-infra/cache-made-consistent/) and [Azure's cache-aside guidance](https://learn.microsoft.com/en-us/azure/architecture/patterns/cache-aside) for the write order and its limits.
+
 ## 7. Understand write-through and write-around
 
 **Write-through** updates the cache as part of the write path, usually after or through the authority. It can improve immediate reads but adds cache latency and failure decisions to every write.
