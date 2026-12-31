@@ -6,6 +6,37 @@ The project uses tagged editions for stable publication artifacts and records co
 
 ## [Unreleased]
 
+## [1.3.0]: 2026-12-31
+
+This checkpoint covers network diagnostics and reliable automation in Parts V and VI. It connects bounded observations to practical decisions about request paths, command behavior, recovery, and release evidence.
+
+### Added
+
+- Symptom-based networking routes from DNS, route lookup, and neighbor state through transport, TLS, HTTP, and intermediaries to a reproducible incident handoff.
+- Verified local exercises for UDP message boundaries, TCP framing, socket ownership, and conditional HTTP requests.
+- Exercises for deciding what to automate, testing shell failure paths, validating structured input, verifying UTF-8 process output, and running an installed wheel outside its source tree.
+- Tests that distinguish local checkpoints from remote effects, enforce queue attempt budgets on expiry, and verify that deployment evidence and rollback stay bound to the intended environment.
+- Review evidence for Chapters 50–77, including the platforms exercised and behavior checked by reference.
+
+### Changed
+
+- Clarified certificate reference identity, SSH host configuration, and load-balancer response ownership.
+- Hardened the chapter examples for exact output paths, bounded polling input, symbolic links, configuration evidence, and task graph validation.
+
+## [1.2.0]: 2026-12-31
+
+This checkpoint covers Git workflows and operating-system investigations in Parts III and IV. Each part offers a route from a work symptom to a checkable result, with exercises that tell readers what evidence to collect.
+
+### Added
+
+- Git exercises for comparing working tree, index, and commit state, investigating a regression with bisect, and predicting which content a commit will include.
+- Practice for resolving conflicts, reviewing a rebased patch series, recovering local work, and undoing a published change with a revert.
+- Worktree and pull-request examples that trace which refs are shared and which revisions were checked, reviewed, and merged.
+- Operating-system exercises for file identity, open-file offsets, filesystem backing, named streams, sparse allocation, inherited access, and path failures.
+- Diagnostic exercises for process launch, elapsed and CPU time, memory residency, pipe framing, service ownership, and boot timelines.
+- A source review record for Chapters 24–49 that links each exercise to its verified platform and identifies untested cases.
+- Release verification that checks the complete canonical source list, order, and anchors against the tagged manuscript.
+
 ## [1.1.0]: 2026-12-31
 
 This checkpoint updates the Unix foundations and terminal practice in Parts I and II. The exercises teach readers to check command outcomes, diagnose path and permission errors, and publish a validated file or report.
@@ -47,6 +78,8 @@ This checkpoint updates the Unix foundations and terminal practice in Parts I an
 - Reproducible combined Markdown, standalone HTML, EPUB, DOCX, and PDF publication formats.
 - Structural, link, Markdown, executable-example, and cross-book editorial validation.
 
-[Unreleased]: https://github.com/superflyad/Developer-handbook/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/superflyad/Developer-handbook/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.3.0
+[1.2.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.2.0
 [1.1.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.1.0
 [1.0.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.0.0
