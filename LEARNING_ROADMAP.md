@@ -4,6 +4,19 @@ The roadmap moves from operating-system fundamentals toward designing, operating
 
 Published material is organized into Parts and Chapters. The sequence is directional rather than frozen: chapters may be revised or reorganized when stronger dependencies and better learning paths become clear.
 
+## Choose a route across parts
+
+Follow a route when one task crosses the boundaries covered by different parts. Start with the first uncertain step and carry the evidence into the next chapter.
+
+| Work in progress | Establish the starting evidence | Carry it into the next decision | Bring back |
+| --- | --- | --- | --- |
+| A local change works on one machine | [Inspect the operating-system context](handbook/operating-systems/49-a-cross-platform-operating-system-investigation.md) | [Verify the proposed Git change](handbook/git/36-a-complete-git-change-lifecycle.md) | A failing and passing invocation, plus the revision and environment for each |
+| A local build needs to become a deployment | [Trace the CI delivery lifecycle](handbook/automation/77-a-complete-ci-cd-automation-lifecycle.md) | [Verify the container delivery handoff](handbook/containers/89-a-complete-container-delivery-workflow.md) | The tested source revision, produced image identity, and runtime observation |
+| A request fails through several services | [Locate the first unproven network boundary](handbook/networking/63-a-complete-network-troubleshooting-workflow.md) | [Follow the investigation across application layers](handbook/observability/129-a-complete-cross-layer-engineering-investigation.md) | One correlated request and an explicit observation or open question at each boundary |
+| A proposed design needs a recovery plan | [Name the recovery requirement and affected users](handbook/system-design/117-a-complete-system-design-review.md) | [Trace the infrastructure change and rollback conditions](handbook/aws/105-infrastructure-as-code-and-a-complete-aws-delivery-lifecycle.md) | A named owner, known-good configuration, and a test that distinguishes recovery from a successful deployment |
+
+Use the part introductions below for sequential study. For a task you can practice without infrastructure, use a local exercise in the linked chapter to make the first observation and record which later checks need a shared environment.
+
 ## Part I: Foundations: Building the Machine
 
 Use Part I to predict what happens when you enter a command. A local Bash or Zsh session is enough for the observations. Git Bash or a Linux shell in WSL works for the examples that call for a Unix-style shell. Follow each exercise's platform notes.
