@@ -480,6 +480,22 @@ For high-impact quality scenarios, rank business importance and technical risk. 
 
 Do not assign everything “must.” BCP 14 terms such as MUST, SHOULD, and MAY are useful only when the document defines them and uses them deliberately. Priority still needs rationale and consequence.
 
+### Practice: write the degraded search contract before designing a fallback
+
+A product brief says that collaborators must see committed task changes in search within 60 seconds, and task writes must remain available during a search-index outage. Support also wants ordinary search results to avoid promising freshness the service cannot establish. The search path currently depends entirely on the index.
+
+Bring the conflicting statements to the review as three concrete decisions. Name the actor, failure environment, response, and outcome evidence for each.
+
+| Scenario | Proposed response | Acceptance evidence |
+| --- | --- | --- |
+| A collaborator edits a task during normal peak traffic | Commit the authorized edit, then display the new revision in search within the declared freshness objective | Compare the authoritative commit with the first authorized search observation of its revision |
+| A collaborator edits a task while the search index is unavailable | Keep the normal write and validation behavior at the authoritative task API. Tell the caller that search may be delayed | Read the committed version at the normal authoritative path and confirm that the client makes the delayed search state visible |
+| A collaborator searches during the same outage | Report temporary search unavailability, or offer an explicitly scoped fallback that can enforce current permissions and be measured at peak | Verify that the degraded view is truthful, the fallback's permitted scope is enforced, and following the write still works |
+
+The team has to choose what the degraded search journey promises. A complete alternative is a constrained query on the authoritative state, if it can satisfy latency and tenant scope under the modeled load. A simpler alternative is temporary search unavailability with direct task lookup still available. Write the agreed behavior and its evidence into the launch requirements, including how the UI signals return to normal. Keep the write commitment and search freshness measurements distinct.
+
+The [SEI quality-scenario method](https://insights.sei.cmu.edu/documents/704/2003_005_001_14213.pdf) makes the environment and response measure explicit. In [Chapter 117](117-a-complete-system-design-review.md), carry those separate acceptance checks into the design and cutover review.
+
 ## 22. Define scope and non-goals
 
 A boundary says which responsibilities the system accepts. Non-goals prevent adjacent needs from silently entering the architecture.
