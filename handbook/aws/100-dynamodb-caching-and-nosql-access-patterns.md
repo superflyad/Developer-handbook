@@ -162,6 +162,69 @@ A failed condition is a business concurrency result, not necessarily an infrastr
 
 Atomic update expressions can increment counters or alter collections without a client read-modify-write. Counters still create a hot key if all traffic targets one item.
 
+### Practice: reject a stale update in DynamoDB Local
+
+Start a disposable DynamoDB Local instance with `-inMemory -sharedDb -disableTelemetry` at `127.0.0.1:18000`. Install Boto3 in an exercise environment. The fixture connects directly to the emulator and leaves its uniquely named table in memory until you stop the emulator. [DynamoDB Local setup](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.DownloadingAndRunning.html).
+
+Two workers read version 1. The first advances it to version 2. Predict what happens when the second tries to update from the older version. A strong read provides an observation at read time. A condition protects the later write. [DynamoDB condition expressions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html).
+
+```python
+import unittest
+from uuid import uuid4
+
+import boto3
+from botocore.exceptions import ClientError
+
+
+class ConditionalWriteTest(unittest.TestCase):
+    def setUp(self):
+        self.ddb = boto3.client(
+            "dynamodb",
+            endpoint_url="http://127.0.0.1:18000",
+            region_name="us-east-1",
+            aws_access_key_id="localfixture",
+            aws_secret_access_key="localfixture",
+        )
+        self.table = "handbook-" + uuid4().hex
+        self.key = {"item": {"S": "stock-42"}}
+        self.ddb.create_table(
+            TableName=self.table,
+            AttributeDefinitions=[{"AttributeName": "item", "AttributeType": "S"}],
+            KeySchema=[{"AttributeName": "item", "KeyType": "HASH"}],
+            BillingMode="PAY_PER_REQUEST",
+        )
+        self.ddb.put_item(TableName=self.table, Item={**self.key, "version": {"N": "1"}})
+
+    def read(self):
+        return self.ddb.get_item(
+            TableName=self.table, Key=self.key, ConsistentRead=True
+        )["Item"]
+
+    def claim(self, version, worker):
+        self.ddb.update_item(
+            TableName=self.table,
+            Key=self.key,
+            ConditionExpression="#version = :seen",
+            UpdateExpression="SET #version = #version + :one, worker = :worker",
+            ExpressionAttributeNames={"#version": "version"},
+            ExpressionAttributeValues={
+                ":seen": version, ":one": {"N": "1"}, ":worker": {"S": worker},
+            },
+        )
+
+    def test_stale_worker_cannot_overwrite_the_first_claim(self):
+        first, second = self.read()["version"], self.read()["version"]
+        self.claim(first, "worker-one")
+        with self.assertRaises(ClientError) as refused:
+            self.claim(second, "worker-two")
+        self.assertEqual(refused.exception.response["Error"]["Code"], "ConditionalCheckFailedException")
+        item = self.read()
+        self.assertEqual(item["version"], {"N": "2"})
+        self.assertEqual(item["worker"], {"S": "worker-one"})
+```
+
+Save as `test_conditional_write.py` and run `python -m unittest -v test_conditional_write.py`. Both reads complete before either worker writes. Confirm the exact conditional failure and the final item, then stop the disposable emulator. This test covers one item's write condition. Throughput and cross-Region behavior require separate evidence. [DynamoDB Local differences](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.UsageNotes.html).
+
 ## 12. Transactions coordinate bounded item sets
 
 `TransactWriteItems` and `TransactGetItems` provide ACID operations across supported items and tables in one Region. A transaction consumes additional capacity because DynamoDB performs prepare and commit work.
