@@ -482,14 +482,18 @@ service=$(docker run "${limits[@]}" \
 printf 'service-id=%s\n' "$service"
 
 health=""
-for attempt in {1..20}; do
+for attempt in {1..60}; do
   health=$(docker inspect "$service" --format '{{.State.Health.Status}}')
   if [[ $health == healthy ]]; then
     break
   fi
   sleep 0.25
 done
-test "$health" = healthy
+if [[ $health != healthy ]]; then
+  docker logs "$service" >&2
+  docker inspect "$service" --format '{{json .State}}' >&2
+  exit 1
+fi
 
 docker stats --no-stream "$service"
 docker logs "$service"
