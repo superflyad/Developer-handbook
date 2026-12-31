@@ -532,6 +532,34 @@ After the rename, `renamed report` and `second name` still reach the same file. 
 
 The filesystem explains how programs and data are named and found. Chapter 4 adds motion: how stored program files become running processes with memory, identity, open resources, and a lifecycle managed by the kernel.
 
+### Practice: distinguish a path prefix from directory ancestry
+
+A script is meant to list reports under `reports`. A sibling directory is named `reports-old`. Compare the result of a textual prefix check with a check over path components. Use Python 3.11+ and a temporary directory.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    workspace = Path(directory).resolve()
+    allowed = workspace / "reports"
+    sibling = workspace / "reports-old"
+    allowed.mkdir()
+    sibling.mkdir()
+
+    intended = allowed / "current.txt"
+    outside = sibling / "previous.txt"
+    intended.touch()
+    outside.touch()
+
+    assert str(outside).startswith(str(allowed))
+    assert intended.resolve().is_relative_to(allowed.resolve())
+    assert not outside.resolve().is_relative_to(allowed.resolve())
+    print("both names share a prefix; only current.txt is inside reports")
+```
+
+Check the components that represent the intended directory boundary before accepting a result. This fixture examines existing names in a private, static directory. It does not exercise renames or other changes between observation and a later operation. Python specifies the lexical ancestry check in [the pathlib documentation](https://docs.python.org/3.14/library/pathlib.html#pathlib.PurePath.is_relative_to).
+
 ## References
 
 - [Linux manual: `path_resolution(7)`](https://man7.org/linux/man-pages/man7/path_resolution.7.html)
