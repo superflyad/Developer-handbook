@@ -493,25 +493,40 @@ It prevents random path edits and duplicate files by directing investigation tow
 
 ## Practical Observation
 
-From the handbook repository on macOS or Linux, run:
+Use Bash on macOS or Linux and a filesystem that supports hard and symbolic links. Predict which names will still reach the report after the original name is moved. This exercise creates its own files.
 
 ```bash
-pwd
-ls -la
-file README.md
-stat README.md
-find . -type f -name '*.md'
+(
+  set -eu
+  practice=$(mktemp -d)
+  printf 'practice=%s\n' "$practice"
+  cd -- "$practice"
+
+  printf '%s\n' 'original report' > 'draft report'
+  ln 'draft report' 'second name'
+  ln -s 'draft report' current
+  ls -li 'draft report' 'second name' current
+  test 'draft report' -ef 'second name'
+  test -L current
+
+  printf '%s\n' 'updated report' > 'second name'
+  test "$(cat -- current)" = 'updated report'
+
+  mv -- 'draft report' 'renamed report'
+  test 'renamed report' -ef 'second name'
+  test -L current
+  test ! -e current
+  cat -- 'second name'
+
+  rm -- 'second name' 'renamed report' current
+  cd ..
+  rmdir -- "$practice"
+)
 ```
 
-For each command, identify whether its result describes:
+The first two names have the same inode number on this filesystem because both are hard links to the same object. The symbolic link `current` is a separate object that contains the path `draft report`. A relative target is resolved from the directory containing the symbolic link. Updating the file through `second name` is visible through `current` while the link's target exists.
 
-- the process's working directory,
-- directory entries,
-- interpreted file contents,
-- filesystem metadata,
-- or paths discovered through the namespace.
-
-Then consider how the result might differ on another filesystem without changing the underlying concept.
+After the rename, `renamed report` and `second name` still reach the same file. The symbolic link still exists, but resolving its stored path fails. That is why `test -L current` succeeds while `test -e current` fails. See [POSIX ln](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/ln.html) and [POSIX symlink](https://pubs.opengroup.org/onlinepubs/9799919799/functions/symlink.html).
 
 ## Looking Ahead
 
@@ -523,3 +538,5 @@ The filesystem explains how programs and data are named and found. Chapter 4 add
 - [Linux manual: `inode(7)`](https://man7.org/linux/man-pages/man7/inode.7.html)
 - [Linux manual: `unlink(2)`](https://man7.org/linux/man-pages/man2/unlink.2.html)
 - [Apple Support: APFS formats and case sensitivity](https://support.apple.com/guide/disk-utility/file-system-formats-dsku19ed921c/mac)
+- [POSIX ln](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/ln.html)
+- [POSIX symlink](https://pubs.opengroup.org/onlinepubs/9799919799/functions/symlink.html)
