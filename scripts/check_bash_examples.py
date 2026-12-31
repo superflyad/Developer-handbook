@@ -137,11 +137,20 @@ def verify_oci_archive(path: Path, application: bytes) -> None:
                 raise SystemExit("OCI descriptor differs from exported bytes")
             return content
 
-        selected, = [
-            entry for entry in index["manifests"]
-            if entry.get("platform", {}).get("os") == "linux"
-            and entry.get("platform", {}).get("architecture") == "amd64"
-        ]
+        def platform_manifests(entries: list[dict]):
+            for entry in entries:
+                if entry.get("mediaType") in {
+                    "application/vnd.oci.image.index.v1+json",
+                    "application/vnd.docker.distribution.manifest.list.v2+json",
+                }:
+                    nested = json.loads(verified_blob(entry))
+                    yield from platform_manifests(nested["manifests"])
+                else:
+                    platform = entry.get("platform", {})
+                    if platform.get("os") == "linux" and platform.get("architecture") == "amd64":
+                        yield entry
+
+        selected, = platform_manifests(index["manifests"])
         manifest = json.loads(verified_blob(selected))
         config = json.loads(verified_blob(manifest["config"]))["config"]
         if config["User"] != "65532:65532" or config["Entrypoint"] != ["python", "-m", "src.main"]:
