@@ -177,7 +177,7 @@ Do not rebuild separately for staging and production. A rebuild can resolve diff
 
 Environment-specific configuration should be supplied at runtime or represented as a separately versioned input, not baked through hidden rebuilds.
 
-## 12. Attach evidence to the artifact
+## 12. Attach evidence to the artifact {#12-attach-evidence-to-the-artifact}
 
 Useful release evidence can include:
 
