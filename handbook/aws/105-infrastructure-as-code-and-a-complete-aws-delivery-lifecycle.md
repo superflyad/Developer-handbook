@@ -870,6 +870,53 @@ It prevents abandoned environments, duplicate owners, stale plans, accidental re
 
 Take the most recent production infrastructure change and try to connect, without inference, its source revision, synthesized output, plan, state revision, approval, execution identity, application artifact, business verification, restore evidence, cost effect, and teardown classification. Every missing link is a place where the organization currently relies on memory or luck.
 
+### Practice: separate no-op, proposed change, and failed plan
+
+Before wiring a Terraform plan into automation, identify which outcomes need review and which indicate an error. This fixture needs Python 3.11+ and Terraform 1.4 or later on `PATH`. It uses a built-in `terraform_data` resource, the local backend, and an isolated configuration directory.
+
+```python
+import os
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+CONFIG = """
+resource "terraform_data" "candidate" {
+  input = "report-r17"
+}
+"""
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    config = root / "main.tf"
+    config.write_text(CONFIG, encoding="utf-8")
+    cli_config = root / "cli.tfrc"
+    cli_config.write_text("", encoding="utf-8")
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("TF_")}
+    environment.update(TF_CLI_CONFIG_FILE=str(cli_config), CHECKPOINT_DISABLE="1")
+
+    def terraform(operation, *args, check=True):
+        return subprocess.run(
+            ["terraform", operation, "-no-color", *args], cwd=root,
+            env=environment, capture_output=True, text=True, timeout=45, check=check,
+        )
+
+    def plan_status():
+        return terraform("plan", "-input=false", "-detailed-exitcode", check=False).returncode
+
+    terraform("init", "-input=false")
+    proposed = plan_status()
+    terraform("apply", "-input=false", "-auto-approve")
+    no_change = plan_status()
+
+    config.write_text('resource "terraform_data"\n', encoding="utf-8")
+    invalid = plan_status()
+    assert (proposed, no_change, invalid) == (2, 0, 1)
+    print("proposed", proposed, "no change", no_change, "invalid", invalid)
+```
+
+[Terraform documents the three `-detailed-exitcode` outcomes](https://developer.hashicorp.com/terraform/cli/commands/plan#detailed-exitcode). The [built-in resource](https://developer.hashicorp.com/terraform/language/resources/terraform-data) lets the fixture apply a local state transition without an AWS provider. In the real workflow, let the no-op result close the change, route a successful proposed diff into review, and stop on a failed plan with its diagnostic. Use [shell error handling](../automation/66-shell-control-flow-functions-and-error-handling.md) to preserve those branches when a wrapper invokes the plan.
+
 ## Part VIII Complete
 
 The AWS chapters began with governance, identity, Regions, networks, compute, storage, data, messaging, runtimes, and operational evidence. This chapter joins them through infrastructure code and a delivery lifecycle. The result is not a catalog of AWS services. It is a method for turning requirements into owned cloud systems whose authority, failure, recovery, cost, and removal can be reviewed.
