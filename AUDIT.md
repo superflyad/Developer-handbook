@@ -85,7 +85,9 @@ The audit is complete only when every chapter has a recorded review scope, evide
 
 The [Git roadmap](https://github.com/superflyad/Developer-handbook/pull/71) and [operating-systems roadmap](https://github.com/superflyad/Developer-handbook/pull/85) were rebuilt as website pages and their exercise links checked against the generated chapters.
 
-## Evidence for the second-edition release candidate
+## Delivery review after the content audit
+
+### Evidence for the second-edition release candidate
 
 The v2.0.0-rc.1 review checks how a reader finds a practice, relates it to the correct source revision, and follows its links in the web and downloadable editions. It also checks the information a reader can provide when reporting a publication problem.
 
@@ -98,7 +100,7 @@ The v2.0.0-rc.1 review checks how a reader finds a practice, relates it to the c
 
 The [first tagged-PDF build](https://github.com/superflyad/Developer-handbook/actions/runs/52946411808) published a 2,698-page preview. Inspection found the English language identifier, heading tags, tables, lists, and the sampled chapter and practice destinations. These checks cover the generated structure and link destinations. Screen reader interaction and other assistive technology combinations need separate observations.
 
-## Delivery review after the content audit
+### Delivery review criteria
 
 Once the source review is complete, evaluate the handbook as both a reading experience and a source for agent-assisted learning:
 
