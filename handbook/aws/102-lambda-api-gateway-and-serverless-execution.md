@@ -162,7 +162,9 @@ At 2,000 requests per second and 250 milliseconds, average concurrency is about 
 
 Regional account concurrency is shared. New accounts can start with reduced quotas, and current quotas vary by Region and execution mode. Inspect Service Quotas before launch and load-test the full path.
 
-Concurrency is not request rate. Lambda also applies scaling and request-rate controls. A function that needs 100 environments immediately after being idle may see a different ramp than one already serving steady traffic.
+Check request rate and in-flight concurrency separately. For synchronous Event Function invocations, AWS documents a function-level request rate limit of ten times its concurrency limit. For example, 1,600 requests per second with a mean duration of 40 ms implies about 64 in-flight requests in steady state. A reserved limit of 100 still caps this function at 1,000 synchronous requests per second. Reaching the rate target would require at least 160 available concurrency units for that quota, plus enough account capacity and scaling headroom. [Lambda concurrency and requests per second](https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html) · [Lambda quotas](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html).
+
+Measure concurrent executions, request rate, and throttles together. A function that needs 100 environments immediately after being idle can ramp differently from one already serving steady traffic.
 
 ## 12. Reserved and provisioned concurrency solve different problems
 
@@ -427,7 +429,7 @@ Durable Functions now offer code-first checkpointed workflows; Step Functions of
 
 ## 26. Build a serverless contract checker
 
-This standard-library model checks deadline, capacity, retry, batch, and public API invariants:
+This local model checks the capacity estimate and the synchronous invocation quota independently. Multiplying a peak rate by a p95 duration gives a planning scenario. Compare it with a measured concurrency distribution and throttle count under a representative load. In the model, the rate is function invocations per second, which can differ from the rate of queue records inside batches.
 
 ```python
 from dataclasses import dataclass
@@ -447,7 +449,7 @@ class FunctionContract:
     log_retention_days: int
     least_privilege_reviewed: bool
 
-    def required_concurrency(self) -> int:
+    def concurrency_scenario(self) -> int:
         return ceil(self.peak_requests_per_second * self.p95_duration_seconds)
 
 
@@ -470,8 +472,12 @@ class ServerlessContract:
         trigger = self.trigger
         if function.timeout_seconds <= 0 or function.timeout_seconds > 900:
             raise ValueError("Event Function timeout must be between 1 and 900 seconds")
-        if function.reserved_concurrency < function.required_concurrency():
+        if function.reserved_concurrency < function.concurrency_scenario():
             raise ValueError("reserved concurrency cannot carry the declared peak")
+        if function.invocation == "sync" and (
+            function.peak_requests_per_second > 10 * function.reserved_concurrency
+        ):
+            raise ValueError("synchronous invocation rate exceeds the function quota")
         if function.reserved_concurrency > function.downstream_concurrency_limit:
             raise ValueError("function concurrency exceeds downstream capacity")
         if function.invocation in {"async", "event-source"} and not function.idempotent:
@@ -497,6 +503,7 @@ class ServerlessContract:
 Tests expose the design assumptions:
 
 ```python
+from dataclasses import replace
 import unittest
 
 from serverless_contract import FunctionContract, ServerlessContract, TriggerContract
@@ -526,6 +533,15 @@ class ServerlessContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "declared peak"):
             trigger = TriggerContract("api", 15, access_policy_declared=True)
             ServerlessContract(function, trigger).validate()
+
+    def test_fast_synchronous_calls_can_exceed_request_rate_quota(self) -> None:
+        contract = api_contract()
+        function = replace(
+            contract.function, peak_requests_per_second=250, p95_duration_seconds=0.02
+        )
+        self.assertEqual(function.concurrency_scenario(), 5)
+        with self.assertRaisesRegex(ValueError, "synchronous invocation rate"):
+            replace(contract, function=function).validate()
 
     def test_downstream_overload_is_rejected(self) -> None:
         contract = api_contract()
