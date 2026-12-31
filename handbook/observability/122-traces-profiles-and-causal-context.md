@@ -81,6 +81,64 @@ Ambient thread-local state often fails in asynchronous runtimes where work chang
 
 Trace context is correlation metadata, not authentication or authorization. Never trust tenant or subject authority merely because it arrived beside a valid trace identifier.
 
+### Practice: test trace correlation across a reused worker
+
+A service submits work to a shared thread executor from two requests. The first task is queued and the caller leaves its request context before the worker executes it. Predict which correlation ID should appear in each completion and what an unassociated maintenance job should see.
+
+Use this Python 3 fixture. It captures caller context at submission and executes each job inside the captured context. The context value is a synthetic correlation identifier.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import Context, ContextVar, copy_context
+from threading import Event
+
+
+correlation = ContextVar("correlation", default=None)
+worker_entered = Event()
+release_worker = Event()
+
+
+def read_correlation():
+    return correlation.get()
+
+
+def hold_worker():
+    worker_entered.set()
+    if not release_worker.wait(timeout=3):
+        raise TimeoutError("Fixture did not release the worker")
+
+
+def submit(executor, request_id):
+    token = correlation.set(request_id)
+    try:
+        captured = copy_context()
+        return executor.submit(captured.run, read_correlation)
+    finally:
+        correlation.reset(token)
+
+
+with ThreadPoolExecutor(max_workers=1) as executor:
+    blocked = executor.submit(Context().run, hold_worker)
+    try:
+        assert worker_entered.wait(timeout=2)
+        first = submit(executor, "request-a")
+        second = submit(executor, "request-b")
+        unrelated = executor.submit(Context().run, read_correlation)
+        assert correlation.get() is None
+    finally:
+        release_worker.set()
+    blocked.result(timeout=3)
+    assert first.result(timeout=3) == "request-a"
+    assert second.result(timeout=3) == "request-b"
+    assert unrelated.result(timeout=3) is None
+
+print("Each queued task used its own captured context.")
+```
+
+The worker's reuse does not determine the request identity. Each queued task observes the context captured while its request was active. The fixture starts a clean context for maintenance work. In a traced service, use the framework's documented context propagation support, or capture and restore context at an owned executor boundary. For out-of-process work, propagate only the approved carrier fields rather than treating local context as transferable authority.
+
+[Python's context variable documentation](https://docs.python.org/3/library/contextvars.html#contextvars.copy_context) describes copying and entering a context. [OpenTelemetry context propagation](https://opentelemetry.io/docs/concepts/context-propagation/) explains the role of context in keeping related telemetry together.
+
 ## 5. Treat incoming context as untrusted
 
 External callers can supply malformed, repeated, colliding, or deliberately expensive tracing headers. Apply protocol limits, parsing validation, and trust-boundary policy. A service may restart a trace at a secure boundary and link to the upstream context when correlation value does not justify propagating the original identifier.
