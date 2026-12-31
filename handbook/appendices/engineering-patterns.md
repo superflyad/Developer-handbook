@@ -538,6 +538,53 @@ Containment includes security: tenant scope, least privilege, network boundaries
 
 [Least Privilege](#least-privilege), [Explicit State and Ownership](#explicit-state-and-ownership), and [Layered Systems](#layered-systems).
 
+### Practice: bound a local helper call
+
+A report command calls a helper. Give the helper a short completion budget and treat a timeout as a failed attempt before publication. This Python 3.11+ exercise uses a direct Python child and a temporary report.
+
+```python
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+HELPER = """
+import sys
+import time
+
+if sys.argv[1] == "stalled":
+    time.sleep(20)
+print("report r18")
+"""
+
+
+def refresh(report, mode):
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-c", HELPER, mode],
+            capture_output=True, text=True, check=True, timeout=2,
+        )
+    except subprocess.TimeoutExpired:
+        return "timed out"
+
+    report.write_text(completed.stdout, encoding="utf-8")
+    return "published"
+
+
+with TemporaryDirectory() as directory:
+    report = Path(directory) / "report.txt"
+    report.write_text("report r17\n", encoding="utf-8")
+    stalled = refresh(report, "stalled")
+    assert stalled == "timed out" and report.read_text(encoding="utf-8") == "report r17\n"
+    print(stalled, report.read_text(encoding="utf-8").strip())
+
+    recovered = refresh(report, "normal")
+    assert recovered == "published" and report.read_text(encoding="utf-8") == "report r18\n"
+    print(recovered, report.read_text(encoding="utf-8").strip())
+```
+
+[Python documents the `subprocess.run` timeout](https://docs.python.org/3.14/library/subprocess.html#subprocess.run) and the wait for the terminated direct child. Process creation may add time before the timeout can be applied. This fixture observes one subprocess and reads the report after each call. If a real helper starts descendants, determine their lifecycle separately. If readers open the report during publication, add the [interrupted publication test](#using-the-patterns-together) for the writer. Use [resilience and timeout budgets](../system-design/114-resilience-timeouts-retries-and-failure-containment.md) to choose where this call fits in the caller's wider deadline.
+
 ## Convention over Unnecessary Configuration
 
 ### Intent
