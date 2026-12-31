@@ -464,6 +464,19 @@ Keep one chapter per commit and prefer read-only inspection or isolated labs. Pa
 
 Part VI turns understood manual work into tested, observable automation. It begins with the automation decision, develops shell and Python implementation skills, and ends with scheduled and CI/CD execution.
 
+### Take a workflow from manual to repeatable
+
+Start with [the automation decision](handbook/automation/64-deciding-what-to-automate.md#practical-observation). Record the work that remains after automation, including review, exceptions, and maintenance. Choose one workflow whose inputs, successful result, and owner you can name.
+
+| Your next decision | Chapters to use | Evidence to keep |
+| --- | --- | --- |
+| Make a shell command safe to call from another program | [Script execution](handbook/automation/65-reliable-shell-script-execution.md) and [shell control flow](handbook/automation/66-shell-control-flow-functions-and-error-handling.md) | A valid run and a failed run with captured stdout, stderr, exit status, and output-path state. |
+| Turn structured input into a distributable command | [Data contracts](handbook/automation/67-structured-inputs-outputs-and-data-formats.md), [Python command structure](handbook/automation/68-python-programs-modules-and-the-standard-library.md), and [wheel verification](handbook/automation/71-python-environments-dependencies-and-packaging.md) | A rejected bad record, a parseable result, and a successful invocation of the installed command outside the source tree. |
+| Run work unattended and recover from interruption | [Configuration and events](handbook/automation/72-configuration-secrets-logging-and-observability.md), [recovery](handbook/automation/74-idempotency-state-retries-and-recovery.md), and [leases and queues](handbook/automation/76-scheduling-concurrency-and-work-queues.md) | A bounded failure report, the state after reopening a checkpoint, and the effect count after replay with the same operation key. |
+| Promote an artifact through delivery environments | [Project task interfaces](handbook/automation/75-task-runners-builds-and-repeatable-environments.md) and [the CI/CD lifecycle](handbook/automation/77-a-complete-ci-cd-automation-lifecycle.md) | The checked revision, artifact digest, target environment, post-deployment result, and recorded rollback artifact. |
+
+Use [the test-sensitivity exercise](handbook/automation/73-testing-linting-and-type-checking-automation.md#practical-observation) to check a risky assumption before scheduling or publishing. Change one behavior in the disposable example and verify that the expected test catches it.
+
 ### Phase 1: From commands to programs
 
 #### Chapter 64: Deciding What to Automate
