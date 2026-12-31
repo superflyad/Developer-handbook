@@ -201,6 +201,43 @@ Prefer additive evolution when semantics remain compatible. Test consumers again
 
 [Composition over Complexity](#composition-over-complexity), [Convention over Unnecessary Configuration](#convention-over-unnecessary-configuration), and [Explicit State and Ownership](#explicit-state-and-ownership).
 
+### Practice: check compatibility from the reader's side
+
+A report producer proposes adding an optional field to a CSV export. Before approving it, check existing consumers against the proposed output. One consumer unpacks two fields in order. The other requests two named columns. Run Python 3.11 or later to compare both contracts.
+
+```python
+import csv
+import io
+
+current = "task_id,status\nr17,ready\n"
+expanded = "task_id,status,owner\nr17,ready,team-a\n"
+renamed = "run_id,status,owner\nr17,ready,team-a\n"
+
+
+def positional(report):
+    rows = csv.reader(io.StringIO(report))
+    next(rows)
+    task_id, status = next(rows)
+    return task_id, status
+
+
+def by_name(report):
+    row = next(csv.DictReader(io.StringIO(report)))
+    return row["task_id"], row["status"]
+
+
+for name, report in (("current", current), ("expanded", expanded), ("renamed", renamed)):
+    for reader in (positional, by_name):
+        try:
+            print(name, reader.__name__, reader(report))
+        except (ValueError, KeyError) as error:
+            print(name, reader.__name__, type(error).__name__)
+```
+
+Both consumers read the current report. Adding a column breaks the positional consumer, and the named consumer still returns `("r17", "ready")`. Renaming `task_id` breaks the named consumer too. [Python's CSV documentation](https://docs.python.org/3.14/library/csv.html#csv.DictReader) describes how `DictReader` uses the initial row for field names when none are supplied.
+
+Use [Interfaces, Contracts, and Evolution](../system-design/107-interfaces-contracts-and-evolution.md) to state the compatibility promise. If the positional reader is supported, keep the old output available or coordinate its upgrade before releasing the added field. Keep both fixtures in the producer's checks and record which consumers each fixture represents.
+
 ## Least Privilege
 
 ### Intent
