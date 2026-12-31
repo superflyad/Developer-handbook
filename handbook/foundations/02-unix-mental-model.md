@@ -67,7 +67,7 @@ Linux and macOS instead attach storage devices and remote filesystems at locatio
 
 ## 3. Programs and processes
 
-A program on disk is passive. When the operating system loads and executes it, the program becomes a process.
+A program on disk is stored code. A process has an execution context that runs that code. On Unix, starting an external command commonly creates a child process and loads the program into it. A successful `exec` can also replace the program running in an existing process while retaining its process ID. See [Linux program execution](https://man7.org/linux/man-pages/man2/execve.2.html).
 
 ```text
 program file + execution context = process
@@ -209,7 +209,7 @@ A simplified sequence is:
 8. Git exits with a numeric status code.
 9. The shell receives the completion status and presents another prompt.
 
-This model gives you a debugging map. A failure could come from shell parsing, path resolution, permissions, the current directory, missing files, Git itself, or the underlying filesystem.
+Use the sequence as a debugging map. Check command resolution first when the shell reports that it cannot find `git`. If Git reports that it cannot change directory, the shell already found and launched it. When Git can enter the directory and says it cannot find a repository, check which directory and repository metadata it can see.
 
 ## 11. Platform comparison
 
@@ -268,19 +268,28 @@ A correct systems model prevents random troubleshooting. Instead of changing unr
 
 ## Practice
 
-Open Terminal on the Mac and run:
+From a Git checkout, use a Unix shell or Git Bash to compare the same command from an existing working directory and an explicitly missing directory. Predict which component will issue the diagnostic and whether the shell will change its own working directory.
 
 ```bash
-ps
+(
+  set -eu
+  starting_path=$(pwd)
+  practice=$(mktemp -d)
+  printf 'Resolved command: '
+  command -v git
+  git --no-optional-locks status --short --branch
+
+  status=0
+  git -C "$practice/not-created" --no-optional-locks status --short --branch ||
+    status=$?
+  printf 'Missing directory status: %s\n' "$status"
+  test "$status" -ne 0
+  test "$(pwd)" = "$starting_path"
+  rmdir -- "$practice"
+)
 ```
 
-Do not memorize the output yet. Identify only:
-
-- the shell process,
-- the `ps` process created to inspect processes,
-- the process identifiers shown beside them.
-
-Then answer: which item is the stored program, which item is the running process, and which process launched the other?
+The baseline reports the checkout's status. In the second call Git tries to enter the missing path and reports an error before inspecting a repository. This demonstrates application-level argument handling reaching a filesystem boundary: the shell passed the `-C` argument, and Git requested the directory change. The shell's current directory remains the same. The `--no-optional-locks` flag suppresses the optional write of refreshed index information. See [Git invocation](https://git-scm.com/docs/git) and [git status](https://git-scm.com/docs/git-status).
 
 ## References
 
@@ -289,3 +298,5 @@ Then answer: which item is the stored program, which item is the running process
 - [Linux manual: `proc(5)`](https://man7.org/linux/man-pages/man5/proc.5.html)
 - [Apple Support: Change the default shell in Terminal](https://support.apple.com/guide/terminal/trml113/mac)
 - [Microsoft Learn: PowerShell pipelines](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_pipelines)
+- [Git invocation](https://git-scm.com/docs/git)
+- [git status](https://git-scm.com/docs/git-status)

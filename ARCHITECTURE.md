@@ -310,6 +310,8 @@ Repository conventions:
 
 `scripts/build_site.py` creates an isolated source tree, derives website navigation from `SUMMARY.md`, and builds the searchable GitHub Pages edition. The website welcome page is authored in `site/home.md`; it introduces reading paths without duplicating chapter content. Chapter descriptions for search and sharing are derived from each chapter's opening paragraph during staging. The site provides persistent part and chapter navigation, full-text search, edit links for canonical chapters, light and dark themes, previous and next navigation, chapter-specific social metadata, a sitemap, and responsive reading layouts. Website source customizations live under `site/` and `styles/site.css`.
 
+The website publishes `site-build.json` with the Git revision used by the build. Compare it with the release tag's commit when validating a release checkpoint. A preview built from a source export without Git metadata records `null`.
+
 The website build also generates `llms.txt` from that navigation. It points to the canonical Markdown files on `main` and contains no parallel chapter text. Assisted-reading guidance and answer evaluations use those chapters and their primary references as evidence.
 
 `scripts/build_book.py` assembles the reader-facing front matter, Chapters 1–129, and Engineering Patterns appendix into one revision-identified source, rewrites internal links to stable anchors, and emits a source-and-artifact hash manifest. CI renders standalone HTML, EPUB, DOCX, and PDF previews from that source.
