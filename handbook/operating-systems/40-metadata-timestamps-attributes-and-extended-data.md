@@ -35,7 +35,7 @@ On common Unix-like filesystems:
 - **atime** reflects access, subject to mount and update policy;
 - **birth time** may exist but is not universally available.
 
-Windows filesystems commonly expose creation, last-access, and last-write times, but resolution and update behavior vary by filesystem. Network copies, archive extraction, synchronization software, and explicit timestamp-setting calls can preserve or rewrite values.
+Windows APIs commonly expose creation, last-access, and last-write times, with resolution and update behavior that vary by filesystem. On Windows, Python 3.12 and later expose creation time as `st_birthtime` where available and deprecate using `st_ctime` for that value. Network copies, archive extraction, synchronization software, and explicit timestamp-setting calls can preserve or rewrite values.
 
 Do not use mtime alone as proof that content was authored at that time, or ctime as a creation date. Clock skew, delayed updates, timezone presentation, timestamp precision, and deliberate modification all limit forensic conclusions. Store application events in an auditable domain record when their time matters.
 
@@ -65,11 +65,11 @@ Extended attributes associate named byte values with an object outside its prima
 Read-only inspection examples are:
 
 ```bash
-getfattr -d -- path     # Linux, when the attr tools are installed
+getfattr -d -- path     # Linux user.* attributes, when the attr tools are installed
 xattr -l path           # macOS
 ```
 
-A copy tool may omit extended attributes unless configured to preserve them. A destination filesystem may not support the same namespaces. Blindly deleting unfamiliar attributes can disable security controls or remove provenance, so identify the owner and purpose first.
+On Linux, `getfattr -d` filters to the user namespace by default. Use `getfattr -n` with the exact attribute name when investigating another namespace and interpret permission errors separately from missing attributes. A copy tool may omit extended attributes unless configured to preserve them, and the destination filesystem may provide different namespaces. Identify an attribute's owner and purpose before changing it.
 
 ## 6. NTFS alternate data streams are additional content
 
@@ -151,7 +151,31 @@ It catches incomplete migrations and false comparisons before they become recove
 
 ## Practical Observation
 
-Create a disposable file, record its content checksum and available metadata, then copy it to another temporary location using the platform's ordinary copy command. Compare timestamps, attributes, ownership, and extended data as well as bytes. Explain each preserved or changed field without altering system files.
+Run this in PowerShell on Windows with the temporary directory on NTFS. The exercise copies the primary bytes from one temporary file to another, then verifies the content and the streams independently.
+
+```powershell
+$source = New-TemporaryFile -ErrorAction Stop
+try {
+    $copy = New-TemporaryFile -ErrorAction Stop
+    try {
+        Set-Content -LiteralPath $source.FullName -Value 'Sample report' -ErrorAction Stop
+        Set-Content -LiteralPath $source.FullName -Stream 'handbook-note' -Value 'Review me' -ErrorAction Stop
+        [IO.File]::WriteAllBytes($copy.FullName, [IO.File]::ReadAllBytes($source.FullName))
+
+        $sourceHash = (Get-FileHash -LiteralPath $source.FullName).Hash
+        $copyHash = (Get-FileHash -LiteralPath $copy.FullName).Hash
+        "Primary bytes match: $($sourceHash -eq $copyHash)"
+        "Source streams: $((Get-Item -LiteralPath $source.FullName -Stream *).Stream -join ', ')"
+        "Copy streams: $((Get-Item -LiteralPath $copy.FullName -Stream *).Stream -join ', ')"
+    } finally {
+        Remove-Item -LiteralPath $copy.FullName
+    }
+} finally {
+    Remove-Item -LiteralPath $source.FullName
+}
+```
+
+The hash comparison prints `True`. Both files have the default `:$DATA` stream, and only the source lists `handbook-note`. If a restore must preserve that stream, make its name and contents an explicit verification step. When evaluating a copy tool, repeat the stream inventory after using the tool and record the source and destination filesystem types.
 
 ## Looking Ahead
 
@@ -160,6 +184,9 @@ Metadata reports logical size and timestamps, but neither proves how much storag
 ## References
 
 - [Linux `inode(7)`](https://man7.org/linux/man-pages/man7/inode.7.html)
+- [Linux `getfattr(1)`](https://man7.org/linux/man-pages/man1/getfattr.1.html)
 - [Linux `xattr(7)`](https://man7.org/linux/man-pages/man7/xattr.7.html)
 - [Microsoft: File Attribute Constants](https://learn.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants)
+- [Microsoft: File Times](https://learn.microsoft.com/en-us/windows/win32/sysinfo/file-times)
 - [Microsoft: File Streams](https://learn.microsoft.com/en-us/windows/win32/fileio/file-streams)
+- [Python: `os.stat_result` timestamps](https://docs.python.org/3/library/os.html#os.stat_result)
