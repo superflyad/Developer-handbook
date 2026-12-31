@@ -54,7 +54,7 @@ Snapshots can create another mismatch: deleting current files may not release bl
 
 Applications typically write into operating-system caches. Other reads can observe new data while the operating system still intends to flush it later. A process exit, kernel crash, power loss, device cache, or remote server failure creates different durability boundaries.
 
-On POSIX systems, `fsync` requests synchronization for a file descriptor; durable creation or rename may also require directory metadata synchronization. Windows exposes `FlushFileBuffers`, and application APIs may offer higher-level durability contracts. Exact guarantees depend on filesystem, mount mode, device, driver, and remote protocol.
+Flush language-runtime buffers before asking the operating system to synchronize the file. For example, with a buffered Python file object, call its `flush()` before `os.fsync(file.fileno())`. On Linux, synchronizing the file still leaves the containing directory entry to be synchronized when durable creation or replacement depends on it. Windows exposes `FlushFileBuffers`, and application APIs may offer higher-level durability contracts. Exact guarantees depend on filesystem, mount mode, device, driver, and remote protocol.
 
 Frequent forced flushes can be expensive. Too few can violate data-loss requirements. Choose a durability contract from product requirements, then use a well-tested database or storage library rather than improvising transactional persistence from ordinary writes.
 
@@ -132,7 +132,51 @@ It prevents capacity work aimed at invisible or wrong layers and avoids fragile 
 
 ## Practical Observation
 
-In a disposable directory, create a small text file and record its logical size and allocated usage with native tools. Copy it and compare again. If your platform provides a safe built-in way to inspect sparse files, inspect an existing noncritical example rather than allocating a large one. Do not fill storage or force system-wide cache operations.
+Create a 1 MiB sparse file and examine the allocations. On Linux with GNU coreutils and a local filesystem that supports holes, run this in Bash.
+
+<!-- bash-exercise: sparse-file-allocation -->
+
+```bash
+(
+  set -eu
+  sample=$(mktemp)
+  trap 'rm -- "$sample"' EXIT
+  truncate -s 1048576 -- "$sample"
+  printf A | dd of="$sample" bs=1 seek=1048575 conv=notrunc status=none
+  logical=$(du --apparent-size --block-size=1 -- "$sample" | cut -f1)
+  allocated=$(du --block-size=1 -- "$sample" | cut -f1)
+  printf 'Logical bytes: %s\nAllocated usage in bytes: %s\n' "$logical" "$allocated"
+  test "$logical" -eq 1048576
+  test "$allocated" -lt "$logical"
+)
+```
+
+The first count is `1048576` bytes. The second measures allocated usage. The comparison checks that it is smaller on the chosen filesystem. The block-size option selects bytes as the output unit.
+
+On Windows, use PowerShell with a temporary directory on NTFS.
+
+```powershell
+$sample = New-TemporaryFile -ErrorAction Stop
+try {
+    fsutil sparse setflag $sample.FullName
+    if ($LASTEXITCODE -ne 0) { throw 'Could not mark the temporary file sparse.' }
+    $stream = [IO.File]::OpenWrite($sample.FullName)
+    try {
+        $stream.SetLength(1MB)
+        $stream.Position = 1MB - 1
+        $stream.WriteByte(65)
+    } finally {
+        $stream.Dispose()
+    }
+    (Get-Item -LiteralPath $sample.FullName).Length
+    fsutil sparse queryrange $sample.FullName
+    if ($LASTEXITCODE -ne 0) { throw 'Could not query the temporary file ranges.' }
+} finally {
+    Remove-Item -LiteralPath $sample.FullName
+}
+```
+
+The logical size is again `1048576` bytes. Compare it with the ranges reported by `fsutil`, whose offsets and lengths are hexadecimal. The range covering the final byte can include more than the byte written because allocation happens in larger units. Record the observed units and filesystem when comparing results across machines.
 
 ## Looking Ahead
 
@@ -142,5 +186,8 @@ Files persist program code and data; processes turn that code into running state
 
 - [Linux `fsync(2)`](https://man7.org/linux/man-pages/man2/fsync.2.html)
 - [Linux `lseek(2)`: Seeking File Data and Holes](https://man7.org/linux/man-pages/man2/lseek.2.html)
+- [GNU Coreutils: `du` invocation](https://www.gnu.org/software/coreutils/manual/html_node/du-invocation.html)
 - [Microsoft: `FlushFileBuffers`](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)
+- [Microsoft: `fsutil sparse`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/fsutil-sparse)
+- [Python: `os.fsync`](https://docs.python.org/3/library/os.html#os.fsync)
 - [SQLite: Atomic Commit](https://www.sqlite.org/atomiccommit.html)

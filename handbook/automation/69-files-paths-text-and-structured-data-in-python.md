@@ -272,6 +272,8 @@ def load_record(path: Path) -> dict[str, object]:
     try:
         with path.open(encoding="utf-8") as stream:
             value = json.load(stream, object_pairs_hook=unique_object)
+    except UnicodeDecodeError as exc:
+        raise InputError(f"input is not valid UTF-8: {path}") from exc
     except json.JSONDecodeError as exc:
         raise InputError(
             f"invalid JSON in {path}: line {exc.lineno}, column {exc.colno}"
@@ -299,16 +301,20 @@ def load_record(path: Path) -> dict[str, object]:
 def build_summary(input_dir: Path, output_path: Path) -> dict[str, object]:
     if not input_dir.is_dir():
         raise InputError(f"input is not a directory: {input_dir}")
+    if output_path.is_symlink():
+        raise InputError(f"output must not be a symbolic link: {output_path}")
 
     output_resolved = output_path.resolve()
     records: list[dict[str, object]] = []
     seen: set[str] = set()
 
     for path in sorted(input_dir.glob("*.json")):
+        if path.is_symlink():
+            raise InputError(f"input must not be a symbolic link: {path}")
         if path.resolve() == output_resolved:
             continue
-        if path.is_symlink() or not path.is_file():
-            raise InputError(f"input must be a regular non-link file: {path}")
+        if not path.is_file():
+            raise InputError(f"input must be a regular file: {path}")
 
         record = load_record(path)
         identifier = str(record["id"])
@@ -385,7 +391,7 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-The example is for an isolated directory whose contents are trusted not to change concurrently. It intentionally rejects symlink inputs and exact-schema deviations. It does not lock against competing writers or preserve metadata from an existing output.
+Use an isolated directory with one writer. The program rejects symbolic links in the input set and at the output pathname. It checks links before comparing resolved paths, since resolving an input alias can make it look like the output that should be skipped. The staged replacement uses the new file's metadata. Concurrent writers and metadata-preserving updates require a separate contract.
 
 ## 14. Test in a disposable tree
 
@@ -462,7 +468,9 @@ It prevents truncated outputs, encoding corruption, link surprises, temporary-fi
 
 ## Practical Observation
 
-Save the complete program in a disposable directory and build the listed fixtures with `TemporaryDirectory`. Verify deterministic output and each rejection case, then simulate a failure after creating a valid old output and prove the old JSON remains parseable. Inspect permissions and timestamps before and after replacement, and delete the tree.
+Save the complete program as `inventory_summary.py` in a disposable directory. Put one file named `service.json` inside an `input` directory, containing `{"id":"service-1","enabled":true}`. Run `python inventory_summary.py input input/summary.json` twice. The JSON output should be byte-for-byte identical across runs, with one input record.
+
+Keep that valid output and add a `broken.json` file containing an invalid UTF-8 byte such as hex `FF`. Run the same command again. Expect exit 1, an encoding diagnostic on stderr, and an unchanged summary. Remove the bad fixture from the disposable input directory. If your platform supports symbolic links, repeat with `alias.json` pointing at `summary.json` and confirm the link is rejected even though it resolves to the output. For each failure, compare the summary bytes with the known-good result and check that the output directory contains no leftover staging file.
 
 ## Looking Ahead
 
