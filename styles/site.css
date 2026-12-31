@@ -122,6 +122,10 @@ body:has(.home-hero) .md-content__button { display: none; }
 }
 .home-map-header { padding-bottom: 1.5rem; color: #b7c8c8; }
 .home-map-header span:first-child { color: #efa47c; }
+.md-typeset .home-system-map .home-map-list {
+  list-style: none; margin: 0; padding: 0;
+}
+.md-typeset .home-map-list > .home-map-row { margin: 0; }
 .home-map-row {
   display: grid; grid-template-columns: 2rem 1fr; column-gap: 0.7rem;
   padding: 0.65rem 0.15rem; border-top: 1px solid #43565b;

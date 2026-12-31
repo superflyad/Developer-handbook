@@ -30,12 +30,14 @@ A connected guide to the layers beneath everyday software work. Learn what each 
 
 </div>
 
-<div class="home-system-map" aria-label="The handbook's learning path from local tools to production systems">
-  <div class="home-map-header"><span>System map</span><span>10 parts / 129 chapters</span></div>
-  <div class="home-map-row"><span>01</span><strong>Machine</strong><small>Unix · processes · files</small></div>
-  <div class="home-map-row"><span>02</span><strong>Workflow</strong><small>Git · automation · delivery</small></div>
-  <div class="home-map-row"><span>03</span><strong>Network</strong><small>packets · protocols · trust</small></div>
-  <div class="home-map-row"><span>04</span><strong>Production</strong><small>cloud · design · incidents</small></div>
+<div class="home-system-map">
+  <div class="home-map-header"><span id="home-map-label">System map</span><span>10 parts / 129 chapters</span></div>
+  <ol class="home-map-list" role="list" aria-labelledby="home-map-label">
+    <li class="home-map-row"><span aria-hidden="true">01</span><strong>Machine</strong><small>Unix · processes · files</small></li>
+    <li class="home-map-row"><span aria-hidden="true">02</span><strong>Workflow</strong><small>Git · automation · delivery</small></li>
+    <li class="home-map-row"><span aria-hidden="true">03</span><strong>Network</strong><small>packets · protocols · trust</small></li>
+    <li class="home-map-row"><span aria-hidden="true">04</span><strong>Production</strong><small>cloud · design · incidents</small></li>
+  </ol>
   <div class="home-map-footer">Study the layers. Trace the failure. <span aria-hidden="true">↗</span></div>
 </div>
 
