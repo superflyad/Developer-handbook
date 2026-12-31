@@ -332,6 +332,102 @@ The deployment is the trigger. N+1 policy evaluation and incomplete cache identi
 
 CPU, memory, zone-local routing, TLS, and lock waits were plausible but not dominant. State these negative findings so future readers understand the boundaries of the conclusion.
 
+### Practice: trace one rejected search from HTTP to the admission gate
+
+The incident has an HTTP 503 and an apparent missing database span. In this self-contained rehearsal, one search occupies the only admission slot. A second search receives a 503, then a third follows the normal path after the slot is released. Predict which requests reach SQLite and what evidence can distinguish an admission rejection from failure during a query.
+
+Run this Python 3 fixture. It uses a disposable SQLite file, an OS-selected loopback port, and two events to hold and release the slot at known points. The client reads real HTTP responses, and the server records an operation phase keyed by the same probe identity.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from queue import Queue
+import sqlite3
+from tempfile import TemporaryDirectory
+from threading import BoundedSemaphore, Event, Thread
+
+
+def rehearse(database):
+    with closing(sqlite3.connect(database)) as setup:
+        with setup:
+            setup.execute("CREATE TABLE search_projection (version INTEGER NOT NULL)")
+            setup.execute("INSERT INTO search_projection VALUES (42)")
+
+    slot = BoundedSemaphore(1)
+    occupied = Event()
+    release = Event()
+    observations = Queue()
+
+    class SearchHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            probe = self.headers["X-Lab-Probe"]
+            if not slot.acquire(blocking=False):
+                self.reply(probe, 503, "admission_rejected", b"busy")
+                return
+            try:
+                if probe == "held":
+                    occupied.set()
+                    if not release.wait(timeout=3):
+                        raise TimeoutError("Fixture did not release the running search")
+                with closing(sqlite3.connect(database)) as reader:
+                    version, = reader.execute("SELECT version FROM search_projection").fetchone()
+            finally:
+                slot.release()
+            self.reply(probe, 200, "projection_read", str(version).encode("ascii"))
+
+        def reply(self, probe, status, phase, body):
+            observations.put((probe, phase))
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    def search(port, probe):
+        with closing(HTTPConnection("127.0.0.1", port, timeout=4)) as connection:
+            connection.request("GET", "/search", headers={"X-Lab-Probe": probe})
+            response = connection.getresponse()
+            return response.status, response.read()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), SearchHandler) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            with ThreadPoolExecutor(max_workers=1) as callers:
+                held = callers.submit(search, server.server_port, "held")
+                try:
+                    assert occupied.wait(timeout=2)
+                    assert search(server.server_port, "rejected") == (503, b"busy")
+                finally:
+                    release.set()
+                assert held.result(timeout=4) == (200, b"42")
+                assert search(server.server_port, "recovery") == (200, b"42")
+        finally:
+            server.shutdown()
+            worker.join()
+
+    phases = dict(observations.get(timeout=2) for _ in range(3))
+    assert phases == {
+        "held": "projection_read",
+        "rejected": "admission_rejected",
+        "recovery": "projection_read",
+    }
+    print("Correlated all three HTTP responses with their server-side phase.")
+
+
+with TemporaryDirectory() as directory:
+    rehearse(Path(directory) / "search.db")
+```
+
+The rejected probe maps to an explicit admission decision. The two successful probes map to a projection read and return the expected version. Preserve both sides of the join when you test a real system. Trace sampling or missing instrumentation can remove a database span, while an explicit decision at a verified call boundary can identify where that request stopped.
+
+The final probe verifies the local service path and the expected data after capacity is available again. A production declaration of recovery also needs representative demand, policy and tenant checks, and verified runtime identity. See [Chapter 118](118-debugging-as-hypothesis-testing.md) for ranking the hypotheses and [Chapter 125](125-io-network-and-database-performance.md) for separating queue and query work.
+
 ## 16. Choose a reversible mitigation
 
 The incident commander approves one change: route candidate digest `sha256:d91` to zero and restore the previously verified stable digest. This action:
