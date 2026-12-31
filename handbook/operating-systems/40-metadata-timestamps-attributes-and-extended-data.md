@@ -181,6 +181,33 @@ The hash comparison prints `True`. Both files have the default `:$DATA` stream, 
 
 Metadata reports logical size and timestamps, but neither proves how much storage is allocated or when writes became durable. Chapter 41 examines space, caching, and persistence boundaries.
 
+### Practice: verify contents after comparing timestamps and size
+
+An incremental check treats matching file length and modification time as evidence that two artifacts are identical. Reproduce a case where those fields match and the bytes differ. Use Python 3.11+ in a temporary directory.
+
+```python
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    first, second = root / "first.txt", root / "second.txt"
+    first.write_bytes(b"ready\n")
+    second.write_bytes(b"stale\n")
+    timestamp_ns = 1_700_000_000_000_000_000
+    for path in (first, second):
+        os.utime(path, ns=(timestamp_ns, timestamp_ns))
+
+    left, right = first.stat(), second.stat()
+    assert left.st_size == right.st_size
+    assert left.st_mtime_ns == right.st_mtime_ns
+    assert first.read_bytes() != second.read_bytes()
+    print("equal size and modification timestamp, different bytes")
+```
+
+Timestamps can be set independently of file content. Filesystem and platform resolution also determine what timestamps can be represented and returned. Metadata is useful for deciding when to recheck an artifact. Compare its bytes or a trusted content digest when the result must identify the exact artifact. See [Python's timestamp API](https://docs.python.org/3.14/library/os.html#os.utime).
+
 ## References
 
 - [Linux `inode(7)`](https://man7.org/linux/man-pages/man7/inode.7.html)
