@@ -309,6 +309,47 @@ In a fresh Bash session on Linux or macOS, predict which files each command will
 
 The first query prints two paths in an unspecified order. The second prints only `./source/two words.txt`. The third reports one line from that file. It passes the whole name as one argument even though the name contains a space.
 
+### Practice: record the inclusion rule for a file inventory
+
+Two file inventories disagree about hidden entries. Check the selection rule with known filenames in an empty, disposable directory.
+
+In Bash, compare a default glob with one that includes names beginning with a dot.
+
+```bash
+printf 'visible\n' > visible.txt
+printf 'fixture\n' > .note.txt
+(
+  shopt -u dotglob
+  printf 'default: <%s>\n' *.txt
+  shopt -s dotglob
+  printf 'dotglob: <%s>\n' *.txt
+)
+```
+
+In PowerShell 7, create the same two files. On Windows the fixture also sets the hidden attribute on a third file.
+
+```powershell
+Set-Content -LiteralPath visible.txt -Value visible
+Set-Content -LiteralPath .note.txt -Value fixture
+if ($IsWindows) {
+    Set-Content -LiteralPath os-hidden.txt -Value fixture
+    $hidden = Get-Item -LiteralPath os-hidden.txt
+    $hidden.Attributes = $hidden.Attributes -bor [IO.FileAttributes]::Hidden
+}
+$normal = @(Get-ChildItem -LiteralPath . -File -Filter '*.txt' -Name)
+$forced = @(Get-ChildItem -LiteralPath . -File -Filter '*.txt' -Name -Force)
+"normal: $($normal -join ', ')"
+"forced: $($forced -join ', ')"
+if ($forced -notcontains '.note.txt' -or $forced -notcontains 'visible.txt') {
+    throw 'The inclusive listing missed a known fixture path'
+}
+if ($IsWindows -and ($normal -contains 'os-hidden.txt' -or $forced -notcontains 'os-hidden.txt')) {
+    throw 'The hidden-attribute result differed from the fixture'
+}
+```
+
+A Windows dot-prefixed name can appear in the ordinary listing when it has no hidden attribute. Compare the names rather than their order. For a repeatable inventory, document what the enumeration includes and test that rule directly. See [Bash filename expansion](https://www.gnu.org/software/bash/manual/html_node/Filename-Expansion.html) and [PowerShell's `Get-ChildItem -Force`](https://learn.microsoft.com/powershell/module/microsoft.powershell.management/get-childitem#-force).
+
 ## References
 
 - [POSIX.1-2024 find](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/find.html)
