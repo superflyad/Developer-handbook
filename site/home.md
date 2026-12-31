@@ -113,7 +113,7 @@ Logs, traces, performance, incidents, and system design under real constraints.
 
 Each chapter asks what problem a concept solves, why it works that way, when to use it, and where its limits are. The goal is a model you can carry into the next unfamiliar system.
 
-[How to use this handbook ↗](../HOW_TO_USE_THIS_HANDBOOK.md)
+[Find a workflow for a task ↗](../HOW_TO_USE_THIS_HANDBOOK.md#during-daily-engineering-work)
 
 </section>
 

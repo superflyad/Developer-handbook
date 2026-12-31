@@ -18,6 +18,7 @@ An open-source, systems-first guide to becoming a stronger software engineer. It
 | Read the complete handbook | **[Open the searchable web edition](https://superflyad.github.io/Developer-handbook/)** |
 | Build the foundations in order | [Chapter 1: Thinking Like a Unix Developer](handbook/foundations/01-thinking-like-a-unix-developer.md) |
 | Choose a focused learning path | [Learning Roadmap](LEARNING_ROADMAP.md) |
+| Find a workflow for a current task | [During daily engineering work](HOW_TO_USE_THIS_HANDBOOK.md#during-daily-engineering-work) |
 | Understand the teaching method | [How to Use This Handbook](HOW_TO_USE_THIS_HANDBOOK.md) |
 | Download PDF, EPUB, DOCX, HTML, or Markdown | [Latest release](https://github.com/superflyad/Developer-handbook/releases/latest) |
 
