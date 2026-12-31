@@ -91,6 +91,19 @@ Start with [the working tree, index, and HEAD](handbook/git/25-the-working-tree-
 
 Use the [network troubleshooting workflow](handbook/networking/63-a-complete-network-troubleshooting-workflow.md) to choose where to test name resolution, connection establishment, TLS, or the application response. If you have a trace for the failing request, use [traces and causal context](handbook/observability/122-traces-profiles-and-causal-context.md) to narrow the delay or failure to a specific part of the request. Record the exact probe and where it ran so someone else can reproduce the result.
 
+### Write a change note that someone can verify
+
+When you hand off a behavior change, write what a recipient can observe and when they should expect to observe it. Start with the users or operators affected. Include the verification record that someone else can repeat.
+
+| Include | Example for a retry-limit fix |
+| --- | --- |
+| What the user can observe | An explicit zero allows the initial attempt and disables retries. An omitted value still uses the default |
+| When the behavior applies | Only the enabled cohort has upgraded readers and a compatible fallback |
+| How to verify it | Use the recorded candidate and a failure probe. Observe zero additional attempts for the explicit-zero case and the default for the omitted case |
+| When to stop or escalate | An eligible old reader still handles work, the zero probe has no matching observation, or the fallback cannot read the new configuration |
+
+Write the user-facing behavior before implementation details. Put the tested revision, environment, and evidence next to the deployment record. Follow [the incident handoff chapter](handbook/observability/127-incident-response-and-operational-coordination.md) if the change is paused and another responder needs to take ownership.
+
 ### Make a manual workflow repeatable
 
 Use [Deciding What to Automate](handbook/automation/64-deciding-what-to-automate.md) to identify the inputs, outputs, and people who own the decision. Use [Idempotency, State, Retries, and Recovery](handbook/automation/74-idempotency-state-retries-and-recovery.md) to design for a rerun after interruption. Test a successful run, a repeated run, and a failure after one step has changed state.
