@@ -345,6 +345,18 @@ Use composite alarms to reduce noise when several signals must agree. Page for u
 
 Relate alarms to service-level objectives where possible. CPU at 80 percent is not an incident when latency and errors remain healthy; one percent failed payments may be urgent at low CPU.
 
+### Practice: distinguish silence from a healthy metric
+
+Start with a CloudWatch threshold alarm using three evaluation periods and two breaching points to alarm. The alarm uses the default sliding window. Before changing missing-data policy, write what a missing sample means for that particular metric.
+
+| Observation | What the alarm can use | Incident evidence |
+| --- | --- | --- |
+| The latest period is missing, and the wider evaluation range still contains two breaching points and one good point. | For a sliding window, CloudWatch can fetch older real points and use the three real values. The missing-data policy is unnecessary for this evaluation. | Check the timestamps behind the state transition. The most recent visible period can be empty even though real breaches determined the state. |
+| Every point in the evaluation range is missing for a regular heartbeat. | With `breaching`, silence can generate an alarm. With `missing`, the all-missing range produces `INSUFFICIENT_DATA`. With `ignore`, the previous state is retained. | Check the emitter, collection path, permissions, and prior alarm state before declaring service recovery. |
+| A metric publishes only when errors occur, and the evaluation range is empty. | `notBreaching` can keep this sparse error alarm in `OK`. | Use a separate heartbeat or request-volume metric to establish whether the service and telemetry are still active. |
+
+A wall-clock-aligned evaluation window uses the specified aligned periods without looking farther back. For an actual alarm, verify its window, evaluation periods, datapoints to alarm, statistic, period, missing-data policy, and state reason. Review any service-specific restrictions on missing data, then test both egress of the notification and the operator's response to an ingestion gap. [CloudWatch missing-data behavior](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html).
+
 ## 19. CloudTrail records AWS activity, not application logs
 
 CloudTrail captures management, data, network activity, and Insights event categories according to configuration. The automatically available Event history provides 90 days of management events per account and Region. It is useful for recent investigation but is not an organization-wide long-term audit design.
