@@ -325,6 +325,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Callable, Protocol
+from unittest.mock import patch
 
 
 class TransientError(RuntimeError):
@@ -569,6 +570,7 @@ class RecoveryTests(unittest.TestCase):
 
         self.store.close()
         self.store = OperationStore(self.database)
+        self.assertEqual(self.store.get("tenant-a:run-42").status, "unknown")
 
         result = ensure_label_operation(
             self.store,
@@ -589,6 +591,49 @@ class RecoveryTests(unittest.TestCase):
             [("account-7", "reviewed")],
         )
 
+    def test_resume_after_local_success_write_fails(self) -> None:
+        operation_key = "tenant-a:run-44"
+        original_mark = self.store.mark
+
+        def fail_before_success_write(
+            key: str, status: str, result: str | None = None
+        ) -> None:
+            if status == "succeeded":
+                raise OSError("synthetic local checkpoint failure")
+            original_mark(key, status, result)
+
+        with patch.object(self.store, "mark", side_effect=fail_before_success_write):
+            with self.assertRaisesRegex(OSError, "local checkpoint"):
+                ensure_label_operation(
+                    self.store,
+                    self.service,
+                    operation_key=operation_key,
+                    target="account-7",
+                    label="reviewed",
+                    maximum_attempts=1,
+                )
+
+        self.store.close()
+        self.store = OperationStore(self.database)
+        record = self.store.get(operation_key)
+        self.assertEqual(record.status, "running")
+        self.assertIsNone(record.result)
+        self.assertEqual(self.service.effects, [("account-7", "reviewed")])
+
+        result = ensure_label_operation(
+            self.store,
+            self.service,
+            operation_key=operation_key,
+            target="account-7",
+            label="reviewed",
+            maximum_attempts=1,
+        )
+
+        self.assertEqual(result, "effect-1")
+        self.assertEqual(self.store.get(operation_key).status, "succeeded")
+        self.assertEqual(self.store.get(operation_key).result, result)
+        self.assertEqual(self.service.effects, [("account-7", "reviewed")])
+
     def test_key_reuse_with_different_intent_is_rejected(self) -> None:
         ensure_label_operation(
             self.store,
@@ -608,6 +653,9 @@ class RecoveryTests(unittest.TestCase):
                 label="reviewed",
                 maximum_attempts=1,
             )
+
+        self.assertEqual(self.store.get("tenant-a:run-43").result, "effect-1")
+        self.assertEqual(self.service.effects, [("account-7", "reviewed")])
 
     def test_full_jitter_is_bounded_and_deterministic_in_test(self) -> None:
         delays: list[float] = []
@@ -643,7 +691,9 @@ Run it in a disposable directory:
 python -m unittest -v test_recovery.py
 ```
 
-The first call deliberately permits only one attempt. The fake service commits the effect and loses the response, so the local record becomes `unknown`. The restarted call uses the same key; the service returns the first result, and the local store records success without a second effect.
+The first call deliberately permits only one attempt. The fake service commits the effect and loses the response, so the local record becomes `unknown`. The restarted call uses the same key. The service returns the first result, and the local store records success after one remote effect.
+
+The checkpoint test places the failure later. The service has returned a result, but the local success write fails. On reopening SQLite, the last committed state is `running` with no result. The same operation key lets the caller recover the existing result from the fake service and complete the local record. This replay depends on the provider retaining the key and treating identical requests as the same operation.
 
 This lab is intentionally single-worker. A production store also needs transactional state transitions, leases or compare-and-swap, timestamps, attempt history, migrations, retention, access control, and backup behavior. Chapter 76 develops coordination between workers.
 
@@ -735,7 +785,14 @@ It prevents duplicate effects, retry storms, abandoned partial work, repeated ma
 
 ## Practical Observation
 
-Save the example as `test_recovery.py` in a disposable directory and run it. Inspect the SQLite row after the injected lost response and again after recovery. Then change the resumed label while reusing the key and confirm that fingerprint validation rejects the request before a second effect occurs.
+Save the example as `test_recovery.py` in a disposable directory and run it. Compare the two recovery tests in the table. Each reopens a SQLite connection to read the last committed state. The in-memory fake continues to represent the remote service.
+
+| Failure point | State read after reopening | After repeating the original request |
+| --- | --- | --- |
+| Service applies the effect and loses its response | `unknown` | `succeeded` with `effect-1` and one remote effect |
+| Service returns its result and the local checkpoint fails | `running` with no recorded result | `succeeded` with `effect-1` and one remote effect |
+
+Run the changed-intent test to confirm that a different target using the same key is rejected. Keep both the local state and the remote effect count in your assertions. Either observation alone leaves out part of the recovery contract.
 
 ### Practice: publish only a validated report
 
@@ -808,3 +865,4 @@ Idempotent operations and durable recovery still need one consistent way to buil
 - [Microsoft Azure Architecture Center: Saga pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/saga)
 - [Microsoft Azure Architecture Center: Compensating Transaction pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/compensating-transaction)
 - [SQLite transaction documentation](https://www.sqlite.org/lang_transaction.html)
+- [Python: `unittest.mock` injected side effects](https://docs.python.org/3.14/library/unittest.mock.html#unittest.mock.Mock.side_effect)

@@ -344,20 +344,24 @@ ALLOWED_KEYS = set(DEFAULTS) | {"endpoint", "token_reference"}
 def load_file(path: Path | None) -> dict[str, object]:
     if path is None:
         return {}
-    if path.stat().st_size > 65_536:
-        raise ConfigError("configuration file exceeds 65536 bytes")
     try:
         with path.open("rb") as stream:
-            document = tomllib.load(stream)
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise ConfigError(f"cannot load configuration {path}: {exc}") from exc
+            data = stream.read(65_537)
+    except OSError as exc:
+        raise ConfigError("configuration file could not be read") from exc
+    if len(data) > 65_536:
+        raise ConfigError("configuration file exceeds 65536 bytes")
+    try:
+        document = tomllib.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError("configuration file must contain valid UTF-8 TOML") from exc
 
     if set(document) != {"report"} or not isinstance(document["report"], dict):
         raise ConfigError("configuration must contain only a [report] table")
     values = document["report"]
     unknown = set(values) - ALLOWED_KEYS
     if unknown:
-        raise ConfigError(f"unknown configuration keys: {sorted(unknown)}")
+        raise ConfigError("configuration contains unknown keys")
     return dict(values)
 
 
@@ -410,10 +414,23 @@ def build_config(values: Mapping[str, object]) -> Config:
     token_reference = values["token_reference"]
     if not isinstance(endpoint, str):
         raise ConfigError("endpoint must be a string")
-    parts = urlsplit(endpoint)
-    if parts.scheme != "https" or not parts.hostname or \
-            parts.username is not None or parts.password is not None:
-        raise ConfigError("endpoint must be an HTTPS URL without credentials")
+    try:
+        parts = urlsplit(endpoint)
+        port = parts.port
+    except ValueError as exc:
+        raise ConfigError("endpoint is malformed") from exc
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or port == 0
+        or parts.username is not None
+        or parts.password is not None
+        or parts.path not in {"", "/"}
+        or parts.query
+        or parts.fragment
+        or any(char.isspace() or not char.isprintable() for char in endpoint)
+    ):
+        raise ConfigError("endpoint must be a credential-free HTTPS origin")
     if not isinstance(token_reference, str) or \
             not token_reference.startswith("secret://"):
         raise ConfigError("token_reference must use the secret:// scheme")
@@ -460,7 +477,7 @@ def resolve_config(
 def emit_event(event: str, run_id: str, **safe_fields: object) -> None:
     allowed = {
         "outcome", "mode", "processed", "changed", "failed",
-        "duration_ms", "failure_category",
+        "duration_ms", "failure_category", "diagnostic",
     }
     unknown = set(safe_fields) - allowed
     if unknown:
@@ -481,16 +498,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         cli = parse_cli(argv)
         config = resolve_config(load_file(cli.config), os.environ, cli)
-    except (ConfigError, OSError) as exc:
+    except ConfigError as exc:
         emit_event(
             "run.completed",
             run_id,
             outcome="failure",
             failure_category="configuration",
+            diagnostic=str(exc),
             failed=1,
             duration_ms=round((time.monotonic() - started) * 1000),
         )
-        print(f"configuration error: {exc}", file=sys.stderr)
         return 78
 
     mode = "dry-run" if config.dry_run else "apply"
@@ -521,7 +538,7 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-This example produces a plan only; it does not resolve the token or call the endpoint. Its stdout schema is safe for a caller, while stderr events exclude the token reference and environment. A real application would pass a secret-provider client into a narrowly scoped execution function.
+This example produces a plan without contacting the service. The plan includes the service origin, and its structured events leave out the token reference and raw environment. Configuration failures after argument parsing produce one JSON event with a controlled diagnostic. The parser's cause remains available to code that catches the exception, so keep raw exception details out of shared logs.
 
 ## 18. Test configuration and evidence together
 
@@ -597,7 +614,18 @@ It prevents configuration drift, secret exposure, unparseable logs, blind batch 
 
 ## Practical Observation
 
-Save the complete example in a disposable directory with a TOML file containing synthetic values. Exercise every precedence layer and validation case, capture stdout and stderr separately, and search both for a synthetic secret canary. Parse the plan and events, verify one run ID connects them, then delete the directory.
+Save the module as `report_config.py` in a disposable directory. Create `report.toml` with these synthetic values:
+
+```toml
+[report]
+endpoint = "https://reports.example.test"
+token_reference = "secret://fixture/CANARY-CONFIG-72"
+timeout_seconds = 20
+```
+
+Run `python report_config.py --config report.toml` with stdout and stderr captured separately. Expect a plan with a 20-second timeout and a pair of JSON events sharing the plan's run ID. Set `REPORT_TIMEOUT_SECONDS=10` in a disposable shell and repeat. The environment wins. Add `--timeout-seconds 15` to confirm the CLI wins over both.
+
+In the disposable TOML file, replace the endpoint with `https://reports.example.test/?token=CANARY-CONFIG-72` and run the command again. Expect exit 78, empty stdout, and one JSON failure event with category `configuration`. Check both streams for the synthetic marker on successful and failed runs. The marker must be absent from both.
 
 ## Looking Ahead
 

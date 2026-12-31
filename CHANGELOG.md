@@ -6,6 +6,56 @@ The project uses tagged editions for stable publication artifacts and records co
 
 ## [Unreleased]
 
+## [1.5.0]: 2026-12-31
+
+This checkpoint covers system design and production observability in Parts IX and X. It connects design and recovery decisions to observable evidence.
+
+### Added
+
+- Twenty-four chapter practices, twenty-four companion practices, and task-based routes for design decisions and production investigations.
+- Verified experiments for HTTP preconditions, SQL isolation and rollback, concurrent cache fills, deadlines and cleanup, etcd watch recovery, and import-dependency checks.
+- Observability exercises for Prometheus alerting and metric coverage, OpenTelemetry context, elapsed and CPU timing, process resources, query plans, and load generation.
+- Capstone rehearsals that compare design choices, verify recovery, and trace a loopback failure through admission and data access.
+
+### Changed
+
+- The second-edition roadmap adds checkpoints for day-to-day software delivery and cross-platform practice.
+- The audit records the scope and runtime evidence for both parts, including hosted Linux and native Windows checks.
+
+## [1.4.0]: 2026-12-31
+
+This checkpoint covers container delivery and AWS operations in Parts VII and VIII. The exercises trace a proposed change from artifact or configuration through the runtime behavior that users observe.
+
+### Added
+
+- Decision-based routes for building and operating containers and for investigating AWS workloads.
+- Hosted Docker and Buildx exercises for isolation, image timestamps, signals, storage, networking, Compose readiness, enforced resource limits, and workload privileges.
+- A live Kubernetes Service exercise that compares Pod execution with EndpointSlice readiness and a client request.
+- AWS exercises for matching route and policy evidence, checking applied quotas, diagnosing retries and partial batches, reading recoverable versions, and measuring recovery and release capacity.
+- Reproduced stale-plan rejection in Terraform and a stale conditional write in DynamoDB Local.
+
+### Changed
+
+- Updated the AWS egress comparison for regional NAT, clarified DynamoDB global consistency, and distinguished archival from a pull-ready ECR rollback image.
+- Added scoped audit records for all container and AWS chapters, with runtime or source evidence and the environments covered.
+
+## [1.3.0]: 2026-12-31
+
+This checkpoint covers network diagnostics and reliable automation in Parts V and VI. It connects bounded observations to practical decisions about request paths, command behavior, recovery, and release evidence.
+
+### Added
+
+- Symptom-based networking routes from DNS, route lookup, and neighbor state through transport, TLS, HTTP, and intermediaries to a reproducible incident handoff.
+- Verified local exercises for UDP message boundaries, TCP framing, socket ownership, and conditional HTTP requests.
+- Exercises for deciding what to automate, testing shell failure paths, validating structured input, verifying UTF-8 process output, and running an installed wheel outside its source tree.
+- Tests that distinguish local checkpoints from remote effects, enforce queue attempt budgets on expiry, and verify that deployment evidence and rollback stay bound to the intended environment.
+- Review evidence for Chapters 50–77, including the platforms exercised and behavior checked by reference.
+
+### Changed
+
+- Clarified certificate reference identity, SSH host configuration, and load-balancer response ownership.
+- Hardened the chapter examples for exact output paths, bounded polling input, symbolic links, configuration evidence, and task graph validation.
+
 ## [1.2.0]: 2026-12-31
 
 This checkpoint covers Git workflows and operating-system investigations in Parts III and IV. Each part offers a route from a work symptom to a checkable result, with exercises that tell readers what evidence to collect.
@@ -61,7 +111,10 @@ This checkpoint updates the Unix foundations and terminal practice in Parts I an
 - Reproducible combined Markdown, standalone HTML, EPUB, DOCX, and PDF publication formats.
 - Structural, link, Markdown, executable-example, and cross-book editorial validation.
 
-[Unreleased]: https://github.com/superflyad/Developer-handbook/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/superflyad/Developer-handbook/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.5.0
+[1.4.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.4.0
+[1.3.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.3.0
 [1.2.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.2.0
 [1.1.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.1.0
 [1.0.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.0.0
