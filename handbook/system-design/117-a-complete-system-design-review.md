@@ -288,7 +288,7 @@ Before reading on, make separate decisions for the task metadata recovery-point 
 | Requirement | Evidence | Decision |
 | --- | --- | --- |
 | Task metadata within a five-minute recovery point | Verified contiguous state through 13:56, four minutes before the simulated loss | The task metadata rehearsal meets its recovery-point target |
-| Regional user recovery within four hours | Restricted checks pass at 17:20, three hours and twenty minutes after the simulated loss | Sufficient time remains to validate and restore the actual user path, which still needs evidence |
+| Regional user recovery within four hours | Restricted checks pass at 17:20, three hours and twenty minutes after the simulated loss | Forty minutes remain before the deadline. Show that the normal user path resumes by 18:00 UTC. |
 | Preserve every accepted audit event | The accepted event ledger contains `audit-91`, which is absent from the recovered archive | The accepted-audit guarantee remains unmet |
 
 A newer archive event does not establish continuity. Reconcile the recovered archive against the accepted audit ledger by event identity and scope. Investigate where acknowledgement preceded the last verified durable copy, and rehearse the repair before claiming the zero-loss guarantee. Document which user operations can resume safely while audit access or dependent operations stay held.
