@@ -235,6 +235,66 @@ Pseudonymization reduces direct exposure but does not make data anonymous. Stabl
 
 Apply access control, encryption, retention, deletion policy, and access auditing to the log platform itself. Debug exports and local copies need the same lifecycle.
 
+### Practice: inspect the event emitted on a failure path
+
+A worker's diagnostic exception can contain details useful only inside the service. The request completion event needs a stable error class, the server's correlation identity, the route template, and the duration. Define those fields at the logging boundary and verify what the handler actually emits on success and failure.
+
+Run this Python 3 fixture. Its captured exception detail is synthetic. The in-memory stream receives the same encoded event shape that a sink would receive.
+
+```python
+from io import StringIO
+import json
+import logging
+
+
+class DependencyTimeout(Exception):
+    pass
+
+
+def log_completion(logger, request_id, duration_ms, error=None):
+    event = {
+        "event_name": "task.update.completed",
+        "route": "/tasks/{task_id}",
+        "request_id": request_id,
+        "duration_ms": duration_ms,
+        "outcome": "ok" if error is None else "failed",
+    }
+    severity = logging.INFO
+    if error is not None:
+        severity = logging.ERROR
+        event["error_code"] = {
+            DependencyTimeout: "dependency_timeout",
+        }.get(type(error), "internal_failure")
+    logger.log(severity, "%s", json.dumps(event))
+
+
+stream = StringIO()
+handler = logging.StreamHandler(stream)
+logger = logging.getLogger("handbook.task-completion")
+logger.setLevel(logging.INFO)
+logger.propagate = False
+logger.addHandler(handler)
+try:
+    log_completion(logger, "request-41", 12)
+    log_completion(logger, "request-42", 220, DependencyTimeout("synthetic diagnostic detail"))
+finally:
+    logger.removeHandler(handler)
+    handler.close()
+
+encoded = stream.getvalue()
+success, failure = (json.loads(line) for line in encoded.splitlines())
+assert success["outcome"] == "ok" and "error_code" not in success
+assert failure["error_code"] == "dependency_timeout" and failure["outcome"] == "failed"
+assert failure["request_id"] == "request-42" and failure["duration_ms"] == 220
+assert "synthetic diagnostic detail" not in encoded
+assert set(failure) == set(success) | {"error_code"}
+print("Captured both events with the expected fields and no exception detail.")
+```
+
+The event has bounded purpose-specific fields in both cases. The timeout keeps enough diagnostic meaning to classify failures without serializing the exception or a request body. In a service, take routing metadata and correlation identifiers from their documented source, and exercise middleware, automatic exception capture, and exporters alongside the application formatter. Each of those paths can emit additional records at another boundary.
+
+[OWASP's logging guidance](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude) describes fields that require special care in logs. Chapter 122 covers correlating a bounded completion event with trace evidence.
+
 ## 11. Prevent log injection
 
 Untrusted text may contain newlines, terminal control codes, delimiters, or JSON-like fragments that forge records or mislead viewers. Use a structured encoder that escapes values for the output format. Parameterized logger calls reduce accidental formatting but do not by themselves sanitize carriage returns and line feeds in every sink.
