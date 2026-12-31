@@ -530,6 +530,25 @@ The sequence is not mandatory. It reveals dependencies between patterns. Automat
 
 When a pattern conflicts with another, make the tradeoff explicit. A stable interface may preserve a poor convention temporarily while a migration proceeds. Failure containment may require rejecting work that composition could technically accept. Least privilege may add operational steps that automation must safely carry. The goal is not pattern purity; it is a system whose choices, boundaries, and consequences can be understood and defended.
 
+### Practice: review a proposed publication change
+
+A team wants to replace a manual report export with a scheduled job. Readers open the report through a stable link. The proposal updates that link as soon as the job creates a candidate file, then validates the report. The reporting team requires the last valid report to remain available when an export fails.
+
+Use [Stable Interfaces](#stable-interfaces) to state what a reader can rely on. Use [Explicit State and Ownership](#explicit-state-and-ownership) to identify who can publish and which candidate belongs to which run. Use [Failure Containment](#failure-containment) to decide what readers should see when generation stops partway through.
+
+For a tabletop review, start with published report `r17`. Have the fixture for `r18` expect two data rows, then pause after it writes the first. Try one run that continues to success and another that ends with the partial candidate. Follow the link as a reader at each step.
+
+| Evidence to collect | What would support approval |
+| --- | --- |
+| The exporter revision, visible report identifier, and validation result from a successful run | The stable link opens the validated two-row `r18` |
+| A read through the stable link while generation is paused | The prior validated `r17` still opens |
+| A failed validation followed by another run with the same invalid inputs | Both attempts record failure and leave the stable link on `r17` |
+| Reads through the stable link during the actual publication step | Each read opens a complete `r17` or a complete `r18` |
+
+Write one review decision using the requirement, the observed behavior, and the condition for approval. A decision for the proposal as written could require holding the candidate outside the reader path and changing the link after validation. The team still needs to test reads during that change using its publication mechanism.
+
+Use [Idempotency, State, Retries, and Recovery](../automation/74-idempotency-state-retries-and-recovery.md) to specify the repeat run. Use [Reproducing Failures and Building Minimal Cases](../observability/119-reproducing-failures-and-building-minimal-cases.md) to capture the smallest fixture that distinguishes a partially written candidate from a complete report. Include the publication owner and the exact observations in the review so another developer can repeat it.
+
 ## Appendix review checklist
 
 - Can each important object and principal be identified without an ambiguous mutable label?
