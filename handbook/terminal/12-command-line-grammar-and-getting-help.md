@@ -202,8 +202,8 @@ accidental observation
 After a foreground command finishes, Bash exposes its status through `$?`:
 
 ```bash
-grep -q 'needle' haystack.txt
-status=$?
+status=0
+grep -q 'needle' haystack.txt || status=$?
 printf 'status=%s\n' "$status"
 ```
 
@@ -310,23 +310,30 @@ Correctly identifying the interpreter, command, and contract prevents option err
 
 ## Practical Observation
 
-In Bash, compare these commands:
+Inspect the interface of an unfamiliar command before you try its options. In Bash, use `type -a wc` to identify the executable and `man wc` to find what `-l` counts and which operands the utility accepts. Open a disposable test directory and use a filename that starts with a hyphen and contains a space.
 
 ```bash
-type -a printf
-help printf | head -n 8
-command -V printf
-command -v printf
+(
+  set -eu
+  practice=$(mktemp -d)
+  printf 'practice=%s\n' "$practice"
+  cd -- "$practice"
+  printf '%s\n' 'one' 'two' > './-test records.txt'
+
+  if command wc -l '-test records.txt'; then
+    printf '%s\n' 'unexpectedly accepted the bare operand'
+    exit 1
+  fi
+  command wc -l -- '-test records.txt'
+  command wc -l './-test records.txt'
+
+  rm -- './-test records.txt'
+  cd ..
+  rmdir -- "$practice"
+)
 ```
 
-Then run:
-
-```bash
-builtin printf '%s\n' 'from the Bash builtin'
-command printf '%s\n' 'resolved without functions'
-```
-
-Record which forms are Bash-specific, which command implementation each form selects, and what would need to change in another shell.
+The shell preserves the quoted filename as one argument in all three calls. In the first call `wc` interprets the first hyphen as the start of an option and reports an error. In the second call `--` ends option parsing in `wc`. The third passes the same file as a pathname starting with `./`. Both successful calls report two newlines and display the operand as supplied. See [POSIX utility conventions](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html) and [POSIX wc](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/wc.html).
 
 ## Looking Ahead
 
@@ -337,3 +344,4 @@ Commands operate relative to a location and on pathnames. Chapter 13 makes worki
 - [POSIX.1-2024: utility conventions](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html)
 - [GNU Bash manual: command search and execution](https://www.gnu.org/software/bash/manual/html_node/Command-Search-and-Execution.html)
 - [GNU Grep manual: exit status](https://www.gnu.org/software/grep/manual/html_node/Exit-Status.html)
+- [POSIX wc](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/wc.html)
