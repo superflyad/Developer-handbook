@@ -586,7 +586,18 @@ Examples must run in disposable directories or isolated test systems and expose 
 
 ## Part VII: Docker and Containers
 
-Part VII explains containers as constrained processes packaged with filesystem content. It progresses from image construction through runtime state, security, multi-container systems, and orchestration.
+Part VII starts with a question you can answer about a running process or an image. For the offline models, use Python 3.10 or later. For the live labs, follow the chapter's engine, image, and platform requirements and use an approved disposable Linux environment.
+
+| Decision in front of you | Start here | Keep this evidence |
+| --- | --- | --- |
+| A rebuilt image disagrees with the last release. | [Image layers](handbook/containers/79-images-layers-build-contexts-and-caches.md) and [reproducible builds](handbook/containers/80-reproducible-and-efficient-container-builds.md) | The selected platform, base and dependency identities, and the layer or configuration that changed |
+| Decide whether the artifact can be promoted. | [Registry evidence](handbook/containers/81-registries-tags-digests-and-image-provenance.md) and the [delivery capstone](handbook/containers/89-a-complete-container-delivery-workflow.md) | The approved index, selected manifest, image configuration, and verification results |
+| A service stops, restarts, or loses data. | [Process lifecycle](handbook/containers/82-container-processes-signals-and-lifecycle.md), [container storage](handbook/containers/83-container-filesystems-volumes-and-persistent-data.md), and [runtime diagnosis](handbook/containers/86-resource-limits-health-logs-and-runtime-diagnosis.md) | The stopped instance ID, exit and limit evidence, and the data visible after replacement |
+| The service responds from one place and fails from another. | [Host and peer network paths](handbook/containers/84-container-networking-ports-and-service-discovery.md) and [Compose readiness](handbook/containers/85-multi-container-applications-with-compose.md) | The caller, address, resolved target, and response for each path |
+| A workload wants broader access. | [Isolation boundaries](handbook/containers/78-why-containers-work-isolation-not-tiny-virtual-machines.md) and [least privilege](handbook/containers/87-container-security-and-least-privilege.md) | The operation it needs, the control that governs it, and what the running process observes |
+| A rollout stalls while old replicas serve. | [Orchestration and rollout capacity](handbook/containers/88-orchestration-foundations-and-kubernetes-mental-models.md) | Pending replicas, available replicas, and the placement or availability constraint preserving the current state |
+
+To finish the part, pick a previous and a candidate release identity in the [delivery capstone](handbook/containers/89-a-complete-container-delivery-workflow.md). Predict what the packet should reject if the wrong platform starts, then run that test and explain which evidence would let an operator proceed. Carry the distinction between artifact identity, runtime evidence, and operational ownership into Part VIII.
 
 ### Phase 1: Images and execution
 
