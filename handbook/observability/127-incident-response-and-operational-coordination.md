@@ -293,6 +293,25 @@ The outgoing and incoming commanders explicitly acknowledge transfer at a timest
 
 Do not force an exhausted responder to remain the sole owner because their knowledge was never externalized. Pair early, keep the record current, and prepare the next shift before fatigue dictates it.
 
+### Practice: hand over command with a change still in flight
+
+At 14:38 UTC, cell B has elevated write failures and the outgoing incident commander needs to rotate. A rollback is approved for B only. The deployment controller accepted the request at 14:36 UTC, and Operations has yet to verify the running revision. The additional retry cap expires at 14:50 UTC unless renewed, and the next stakeholder update is due at 14:45 UTC. Reads and cells A and C are within their normal ranges.
+
+Run a tabletop with an outgoing commander, an incoming commander, and a recorder. Prepare a short handoff in the incident record using these fields.
+
+| Field | Expected handoff content |
+| --- | --- |
+| Current impact | Cell B writes are affected. Record the latest error numerator, eligible write denominator, and interval when available. |
+| Active change | One cell-B rollback is in flight. Operations owns checking the running revision, traffic weights, and outcome. |
+| Temporary control | The retry cap expires at 14:50 UTC. Assign its renewal or removal to a responder and set the decision time before expiry. |
+| Held action | Further deployment changes stay held until Operations reconciles the active rollback or the commander authorizes a new action. |
+| Communication | Communications owns the 14:45 UTC update. Report observed impact and the current verification step. |
+| Transfer | The outgoing commander names the incoming commander, who repeats back the active change, expiry, and next decision. The recorder records the acknowledgement and time. |
+
+Introduce a delayed status message after the incoming commander hears that the rollback was approved. They should distinguish the approval from a verified application and verify the runtime state before authorizing another change. If the incoming commander has not acknowledged, keep the previous command assignment visible and escalate coverage through the incident plan. After acknowledgement, announce the transfer in the shared incident record and responder channel.
+
+The handoff succeeds when a third responder can identify the commander, the only active operation, the temporary-control owner, and the next customer-facing update from the record. [Google SRE's incident management guidance](https://sre.google/sre-book/managing-incidents/#clear-live-handoff) describes the explicit acknowledgement and communication of a live transfer.
+
 ## 17. Verify recovery at the user boundary
 
 A dashboard turning green once is not recovery. Define and observe exit criteria:
@@ -321,6 +340,22 @@ An incident leaves configuration drift, expanded capacity, disabled features, em
 Resume ordinary deployments deliberately. Confirm that queued changes were rebased on the recovered state, tests and approvals remain valid, and the response channel is no longer the path for routine work.
 
 Revoke temporary privilege and secrets, close vendor access, preserve the incident record, and schedule the learning review while memories and evidence remain available.
+
+### Practice: unwind two mitigations without bringing the incident back
+
+Writes in cell B are healthy again after a rollback. Export workers are paused and a lower retry cap is active. The database recovered enough headroom for a limited export restart. Both controls were introduced during the incident, so removing them together could send more work to the same database than the team has tested.
+
+Run this tabletop with an incident commander and an operations lead. Record one authorized change, one active measurement window, and one owner who can reverse the change. For the rehearsal, permit 10% of normal export concurrency for five minutes while retaining the retry cap.
+
+| During the restart | Evidence to record | Decision |
+| --- | --- | --- |
+| Write error ratio stays below 1%, and oldest pending write stays below 30 seconds | Affected-cell write probes and queue age, with their intervals and eligible population | Hold the trial at its current export share until the window completes |
+| Either bound is breached | A qualifying observation and the running export configuration | Pause the trial workers and confirm recovery at the write boundary |
+| An essential signal is missing or stale | The last valid timestamp and the measurement gap | Hold expansion and restore a trustworthy signal before increasing load |
+
+After the trial, decide separately whether to expand exports and whether the retry cap should remain. Record the actual exported work and completion lag as well as preservation of interactive writes. Verify that pausing the trial is safe for jobs in progress, including what will be retried. The handoff record should include which controls remain active, who can change them, and the next decision time.
+
+[Google SRE's incident response chapter](https://sre.google/workbook/incident-response/) supports a clear line of command and a live record. Its [cascading failure guidance](https://sre.google/sre-book/addressing-cascading-failures/) explains how retries and recovery traffic can overload a service during restoration.
 
 ## 19. Encode controlled incident decisions
 
