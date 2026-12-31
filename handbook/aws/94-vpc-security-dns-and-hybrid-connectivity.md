@@ -220,6 +220,19 @@ Flow logs are not packet capture and are not real time. Records can be delayed o
 
 Protect the log destination outside the failure and authority boundary being investigated. Define retention, query ownership, cost controls, and sensitive-address handling.
 
+### Practice: locate a missing response in VPC Flow Logs
+
+Start with the source, destination, protocol, port, time window, and logging resource. Use a custom format that includes `interface-id`, `resource-id`, `flow-direction`, `srcaddr`, `dstaddr`, `pkt-srcaddr`, `pkt-dstaddr`, `action`, and `log-status`. The following observations are synthetic.
+
+| What you find | What to check next |
+| --- | --- |
+| The source ENI has `ACCEPT OK` for traffic to TCP 443. The server has no matching application request. | Match the same path and interval at the destination ENI. Check the return path, listener, and TLS separately. The source observation only describes traffic at that point. |
+| The server's outward response has `REJECT OK`. | Compare the server subnet ACL's outbound rule and the client's inbound rule against the client's actual destination port. Inspect the security-group state and any route or appliance on the path. The record gives the action without identifying a particular rule. |
+| A zonal NAT observation has private gateway `dstaddr` of `10.42.1.9` and packet destination `pkt-dstaddr` of `198.51.100.24`. | Keep the gateway address as observation context and the packet address as the remote destination. On regional NAT records, use `resource-id` to identify the gateway because `interface-id` can be unset. |
+| The interval is marked `NODATA` or `SKIPDATA`. | `NODATA` reports no traffic in the interval. `SKIPDATA` reports a recording gap. Verify the logging scope, filters, time window, and delivery before treating absence as evidence about a particular request. |
+
+Use Reachability Analyzer to check supported configuration paths, and corroborate with a time-bounded application request in an approved test environment. [VPC Flow Logs fields](https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html) · [AWS flow log examples](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html) · [Reachability Analyzer](https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html).
+
 ## 18. Diagnose by control plane
 
 For a failed or unexpected path, inspect in order:
@@ -239,14 +252,14 @@ Do not open all ports to locate the problem. Change one bounded control in an is
 
 ## 19. Practical model: trace stateful and stateless policy
 
-This local model traces one TCP flow. It demonstrates security-group statefulness and NACL first-match statelessness; it does not model every AWS protocol, connection-tracking detail, reserved path, or cross-VPC reference rule.
+This local model evaluates the policy for one already-routed TCP flow between two interfaces in a VPC. In this fixture, the security groups evaluate initiation and track the connection so the reply can return. A subnet ACL evaluates a packet when it crosses the subnet boundary, in either direction and in rule-number order. Endpoints in the same subnet still have security-group checks. Separate subnets can share one ACL, but each crossing still needs its own check. [AWS network ACL basics](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html#nacl-basics) · [Security-group connection tracking](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-connection-tracking.html).
 
 Save as `test_vpc_policy.py`:
 
 ```python
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from ipaddress import ip_address, ip_network
 import unittest
 
@@ -294,38 +307,53 @@ class NetworkAcl:
     name: str
     rules: tuple[NaclRule, ...]
 
-    def allows(self, direction: str, port: int, peer_ip: str) -> bool:
-        matches = sorted(
-            (
-                rule
-                for rule in self.rules
-                if rule.matches(direction, port, peer_ip)
-            ),
-            key=lambda rule: rule.number,
-        )
-        return bool(matches) and matches[0].action == "ALLOW"
+    def __post_init__(self) -> None:
+        keys = {(rule.direction, rule.number) for rule in self.rules}
+        if len(keys) != len(self.rules):
+            raise ValueError(f"{self.name} repeats a rule number in one direction")
+        if any(rule.action not in {"ALLOW", "DENY"} for rule in self.rules):
+            raise ValueError(f"{self.name} contains an unsupported rule action")
+
+    def decision(self, direction: str, port: int, peer_ip: str) -> str:
+        matches = (rule for rule in self.rules if rule.matches(direction, port, peer_ip))
+        first = min(matches, key=lambda rule: rule.number, default=None)
+        if first is None:
+            return "DENY implicit"
+        return f"{first.action} rule {first.number}"
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    ip: str
+    subnet_id: str
+    group: SecurityGroup
+    acl: NetworkAcl
 
 
 def trace_tcp(
-    client_ip: str,
-    client_group: SecurityGroup,
-    client_acl: NetworkAcl,
-    client_ephemeral_port: int,
-    server_ip: str,
-    server_group: SecurityGroup,
-    server_acl: NetworkAcl,
-    server_port: int,
+    client: Endpoint, client_ephemeral_port: int, server: Endpoint, server_port: int
 ) -> tuple[bool, tuple[str, ...]]:
-    checks = (
-        ("client SG egress", client_group.allows("egress", server_port, server_group.name)),
-        ("server SG ingress", server_group.allows("ingress", server_port, client_group.name)),
-        ("client NACL egress", client_acl.allows("egress", server_port, server_ip)),
-        ("server NACL ingress", server_acl.allows("ingress", server_port, client_ip)),
-        ("server NACL return egress", server_acl.allows("egress", client_ephemeral_port, client_ip)),
-        ("client NACL return ingress", client_acl.allows("ingress", client_ephemeral_port, server_ip)),
-    )
-    trace = tuple(f"{name}={'ALLOW' if allowed else 'DENY'}" for name, allowed in checks)
-    return all(allowed for _, allowed in checks), trace
+    client_egress = client.group.allows("egress", server_port, server.group.name)
+    server_ingress = server.group.allows("ingress", server_port, client.group.name)
+    checks = [
+        ("client SG egress", "ALLOW" if client_egress else "DENY no matching rule"),
+        ("server SG ingress", "ALLOW" if server_ingress else "DENY no matching rule"),
+    ]
+
+    if client.subnet_id == server.subnet_id:
+        if client.acl != server.acl:
+            raise ValueError("one subnet cannot have two ACL associations")
+        checks.append(("subnet NACL", "SKIP same subnet"))
+    else:
+        checks.extend((
+            ("client NACL egress", client.acl.decision("egress", server_port, server.ip)),
+            ("server NACL ingress", server.acl.decision("ingress", server_port, client.ip)),
+            ("server NACL return egress", server.acl.decision("egress", client_ephemeral_port, client.ip)),
+            ("client NACL return ingress", client.acl.decision("ingress", client_ephemeral_port, server.ip)),
+        ))
+
+    trace = tuple(f"{name}={decision}" for name, decision in checks)
+    return not any(decision.startswith("DENY") for _, decision in checks), trace
 
 
 CLIENT_SG = SecurityGroup(
@@ -352,46 +380,55 @@ SERVER_ACL = NetworkAcl(
 )
 
 
+CLIENT = Endpoint("10.42.10.10", "subnet-a", CLIENT_SG, CLIENT_ACL)
+SERVER = Endpoint("10.42.20.20", "subnet-b", SERVER_SG, SERVER_ACL)
+
+
 class VpcPolicyTests(unittest.TestCase):
     def test_complete_bidirectional_path_is_allowed(self) -> None:
-        allowed, trace = trace_tcp(
-            "10.42.10.10", CLIENT_SG, CLIENT_ACL, 50000,
-            "10.42.20.20", SERVER_SG, SERVER_ACL, 443,
-        )
+        allowed, trace = trace_tcp(CLIENT, 50000, SERVER, 443)
         self.assertTrue(allowed, trace)
 
     def test_missing_security_group_ingress_is_denied(self) -> None:
-        allowed, trace = trace_tcp(
-            "10.42.10.10", CLIENT_SG, CLIENT_ACL, 50000,
-            "10.42.20.20", SecurityGroup("api", ()), SERVER_ACL, 443,
-        )
+        server = replace(SERVER, group=SecurityGroup("api", ()))
+        allowed, trace = trace_tcp(CLIENT, 50000, server, 443)
         self.assertFalse(allowed, trace)
+        self.assertIn("server SG ingress=DENY no matching rule", trace)
+        self.assertIn("server NACL ingress=ALLOW rule 100", trace)
 
     def test_missing_stateless_return_rule_is_denied(self) -> None:
         missing_return = NetworkAcl(
             "server",
             (NaclRule(100, "ingress", 443, 443, "10.42.10.0/24", "ALLOW"),),
         )
-        allowed, trace = trace_tcp(
-            "10.42.10.10", CLIENT_SG, CLIENT_ACL, 50000,
-            "10.42.20.20", SERVER_SG, missing_return, 443,
-        )
+        allowed, trace = trace_tcp(CLIENT, 50000, replace(SERVER, acl=missing_return), 443)
         self.assertFalse(allowed, trace)
+        self.assertIn("server NACL return egress=DENY implicit", trace)
 
     def test_lower_numbered_nacl_deny_wins(self) -> None:
-        blocked = NetworkAcl(
-            "server",
-            (
-                NaclRule(50, "ingress", 443, 443, "10.42.10.10/32", "DENY"),
-                NaclRule(100, "ingress", 443, 443, "10.42.10.0/24", "ALLOW"),
-                NaclRule(100, "egress", 49152, 65535, "10.42.10.0/24", "ALLOW"),
-            ),
+        blocked = replace(
+            SERVER_ACL,
+            rules=(*SERVER_ACL.rules, NaclRule(50, "ingress", 443, 443, "10.42.10.10/32", "DENY")),
         )
-        allowed, trace = trace_tcp(
-            "10.42.10.10", CLIENT_SG, CLIENT_ACL, 50000,
-            "10.42.20.20", SERVER_SG, blocked, 443,
-        )
+        allowed, trace = trace_tcp(CLIENT, 50000, replace(SERVER, acl=blocked), 443)
         self.assertFalse(allowed, trace)
+        self.assertIn("server NACL ingress=DENY rule 50", trace)
+
+    def test_same_subnet_uses_security_groups_without_subnet_crossings(self) -> None:
+        acl = NetworkAcl("shared", ())
+        client = replace(CLIENT, acl=acl)
+        server = replace(SERVER, ip="10.42.10.20", subnet_id=client.subnet_id, acl=acl)
+        allowed, trace = trace_tcp(client, 50000, server, 443)
+        self.assertTrue(allowed, trace)
+        self.assertIn("subnet NACL=SKIP same subnet", trace)
+        denied, trace = trace_tcp(client, 50000, replace(server, group=SecurityGroup("api", ())), 443)
+        self.assertFalse(denied, trace)
+
+    def test_a_shared_acl_still_filters_between_subnets(self) -> None:
+        acl = NetworkAcl("shared", ())
+        allowed, trace = trace_tcp(replace(CLIENT, acl=acl), 50000, replace(SERVER, acl=acl), 443)
+        self.assertFalse(allowed, trace)
+        self.assertIn("server NACL ingress=DENY implicit", trace)
 
 
 if __name__ == "__main__":
@@ -404,7 +441,9 @@ Run it:
 python -m unittest -v test_vpc_policy.py
 ```
 
-The security-group test changes only the server group; the ACL remains intact. In production, derive ephemeral ranges from real clients, inspect actual rule associations, and use Reachability Analyzer or isolated probes as supporting evidence rather than treating this model as AWS parity.
+To diagnose a failed return path, inspect the server's outbound ACL and the client's inbound ACL for the client's actual ephemeral destination port. Compare the rule number in the trace with the subnet association. The tests also place two interfaces under the same ACL in different subnets, then within one subnet, to show why ACL identity alone cannot determine which checks run.
+
+Verify the model's route and association assumptions using read-only inventory. Reachability Analyzer evaluates supported configuration paths. An application request is a separate observation about the data path. [AWS Reachability Analyzer](https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html).
 
 ## 20. Review a connectivity proposal
 

@@ -209,6 +209,68 @@ Fitness functions may be tests, metrics, policy rules, architecture analysis, or
 
 Avoid vanity functions. Counting services or test lines does not prove modularity or reliability unless tied to a specific risk.
 
+### Practice: turn a dependency decision into a CI check
+
+Atlas Tasks keeps domain rules independent of storage adapters. An adapter can use the domain's interface, and domain code must be reusable without importing the adapter package. Predict what a check will report when a domain module imports a storage adapter directly or calls into a helper that imports the adapter.
+
+In a disposable Python 3.11 or later environment, install `import-linter==2.18`. With that environment active, run the fixture below. It creates only tiny scratch modules and checks a [forbidden import contract](https://import-linter.readthedocs.io/en/stable/contract_types/forbidden/).
+
+```python
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+
+config = """
+[importlinter]
+root_package = atlas
+
+[importlinter:contract:domain-layer]
+name = Domain code does not depend on adapters
+type = forbidden
+source_modules = atlas.domain
+forbidden_modules = atlas.adapters
+"""
+
+
+def check(root):
+    return subprocess.run(
+        ["lint-imports", "--config", ".importlinter", "--no-cache"],
+        cwd=root, capture_output=True, text=True, encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1"},
+        timeout=15,
+    )
+
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    (root / ".importlinter").write_text(config, encoding="utf-8")
+    for package in ("atlas", "atlas/domain", "atlas/adapters"):
+        folder = root / package
+        folder.mkdir()
+        (folder / "__init__.py").touch()
+    rule = root / "atlas/domain/rule.py"
+    rule.write_text("TASK_OPEN = 'open'\n", encoding="utf-8")
+    (root / "atlas/adapters/sql.py").write_text("from atlas.domain.rule import TASK_OPEN\n", encoding="utf-8")
+    allowed = check(root)
+    assert allowed.returncode == 0, allowed.stdout + allowed.stderr
+
+    (root / "atlas/adapters/names.py").write_text("ADAPTER = 'sqlite'\n", encoding="utf-8")
+    rule.write_text("from atlas.adapters.names import ADAPTER\n", encoding="utf-8")
+    direct = check(root)
+    assert direct.returncode == 1 and "atlas.adapters.names" in direct.stdout, direct.stdout
+
+    (root / "atlas/helper.py").write_text("from atlas.adapters.names import ADAPTER\n", encoding="utf-8")
+    rule.write_text("from atlas.helper import ADAPTER\n", encoding="utf-8")
+    indirect = check(root)
+    assert indirect.returncode == 1 and "atlas.helper" in indirect.stdout, indirect.stdout
+
+print("The intended direction passes; direct and indirect violations fail.")
+```
+
+The checker reports an import path that a reviewer can use to find the dependency. Apply the rule to the package and entry points defined in the decision, and choose the check's behavior for intentional exceptions and existing debt. The import graph covers dependencies visible to the static analyzer. Exercise runtime registration or plugin dependencies with integration tests where they influence the same architectural boundary.
+
 ## 14. Balance competing fitness functions
 
 Architecture has multiple dimensions: delivery speed, latency, availability, security, operability, cost, privacy, and evolvability. Improving one can degrade another. A cache reduces latency but increases staleness and privacy surface. Database-per-tenant improves isolation but increases fleet cost and migration work.
@@ -343,6 +405,25 @@ queries, cache keys, and authorization tests. Keep attachments in object storage
 ```
 
 The record is specific enough to challenge. If tenant restore takes eight hours or a dedicated-storage contract appears, the trigger causes reevaluation; it does not prove that the original team failed.
+
+### Practice: reopen a decision when the recovery evidence changes
+
+ADR-0017 chose shared storage and committed to a tenant-scoped restore within four hours. A representative restore of a large tenant reports these serial phases. The clock starts when the operator declares the recovery and stops when the restored data is validated and available through the normal tenant read path.
+
+| Phase | Observed minutes |
+| --- | ---: |
+| Retrieve the required backup material | 38 |
+| Restore to isolated staging | 142 |
+| Reconstruct the tenant and check referential integrity | 53 |
+| Verify scope and make validated data available | 25 |
+
+A second, smaller-tenant rehearsal finishes in 226 minutes. The production write-latency dashboard is within its target. Before reading on, decide whether the original recovery commitment has evidence at the large-tenant boundary and what the review should authorize.
+
+The representative large-tenant restore took 258 minutes, exceeding the 240-minute limit by 18 minutes. The smaller restore and the latency dashboard answer different questions. Open a review of large-tenant placement and the recovery workflow. Preserve the accepted record and its original rationale. Check that the rehearsal used current data shape, worker concurrency, and the intended permissions before assigning the extra time to the storage choice.
+
+Ask the owner to compare reducing serial reconstruction time with a separate placement tier. Measure each candidate under the same recovery clock and scope. Require verification that other tenants' data stays inaccessible, as well as capacity and cost evidence. If a replacement is accepted, its ADR can restate shared storage as the default and specify the evidence-based placement rule for larger tenants. Link the replacement to ADR-0017 and distinguish acceptance from rollout. Until the required recovery evidence exists, the migration decision can proceed to rehearsal while the affected launch expansion stays gated.
+
+[The AWS ADR process](https://docs.aws.amazon.com/prescriptive-guidance/latest/architectural-decision-records/adr-process.html) describes recording decisions in context and superseding accepted decisions with a linked record. See [Chapter 117](117-a-complete-system-design-review.md) for turning recovery evidence into launch conditions.
 
 ## 21. Encode a decision-quality contract
 
