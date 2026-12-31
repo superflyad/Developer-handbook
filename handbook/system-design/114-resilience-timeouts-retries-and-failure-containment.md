@@ -77,6 +77,58 @@ Some effects cannot be canceled after commitment. Return an operation identity a
 
 Test cancellation during queue wait, dependency call, local transaction, response loss, and cleanup.
 
+### Practice: observe a permit during cancellation cleanup
+
+A dependency call holds the only permit in a connection pool. The caller's timeout fires while the call is waiting, and the call begins asynchronous cleanup. Predict whether the permit can be borrowed again before cleanup finishes. Also predict when the caller waiting in `asyncio.wait_for` sees the timeout.
+
+Run this Python 3.11 or later fixture. The events let you inspect the exact phase without relying on a race between sleeps. The zero-second timeout deliberately expires a task that has already acquired the permit.
+
+```python
+import asyncio
+
+
+async def dependency(permit, started, cleaning, finish_cleanup):
+    async with permit:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await finish_cleanup.wait()
+
+
+async def main():
+    permit = asyncio.BoundedSemaphore(1)
+    started = asyncio.Event()
+    cleaning = asyncio.Event()
+    finish_cleanup = asyncio.Event()
+    work = asyncio.create_task(dependency(permit, started, cleaning, finish_cleanup))
+    await asyncio.wait_for(started.wait(), timeout=2)
+
+    caller = asyncio.create_task(asyncio.wait_for(work, timeout=0))
+    try:
+        await asyncio.wait_for(cleaning.wait(), timeout=2)
+        assert permit.locked()
+        assert not caller.done()
+        print("Cancellation started; the permit is still held.")
+    finally:
+        finish_cleanup.set()
+
+    try:
+        await caller
+    except TimeoutError:
+        assert work.cancelled()
+        assert not permit.locked()
+        print("Timeout returned; the permit is reusable.")
+    else:
+        raise AssertionError("Expected the deadline to cancel the work")
+
+
+asyncio.run(main())
+```
+
+[`asyncio.wait_for`](https://docs.python.org/3/library/asyncio-task.html#asyncio.wait_for) waits for cancellation to finish, so its elapsed wait can exceed the timeout. The permit in this fixture accurately accounts for the resource through cleanup. In a real dependency pool, consider how long cleanup can take and what evidence shows an interrupted connection is safe to reuse. Measure deadline expiry, cancellation completion, and release as separate events. A caller that returns earlier still needs a component to own unfinished cleanup, and a canceled local task cannot establish the outcome of a remote write.
+
 ## 6. Retry only when another attempt can improve the outcome
 
 A retry is justified when:
