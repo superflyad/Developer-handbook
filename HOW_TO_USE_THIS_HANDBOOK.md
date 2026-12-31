@@ -217,3 +217,17 @@ When a result differs between editions, compare the practice text at those revis
 ## Source of truth
 
 Markdown in this repository is canonical. Generated PDFs, Word documents, ebooks, or websites are distribution formats and should not be edited independently.
+
+## Take a practice to another shell
+
+When a command differs between Bash and PowerShell, hold the intended result fixed and compare the boundary that matters. Keep the tool and shell versions with the record.
+
+| What you need to check | Practice to run | Observation to retain |
+| --- | --- | --- |
+| Which program runs | [Resolve a familiar command name](handbook/foundations/05-the-shell.md#practice-identify-which-implementation-a-name-resolves-to) | The resolved type and the selected executable |
+| Which path reaches the tool | [Compare a literal filename and a pattern](handbook/terminal/14-safe-file-and-directory-operations.md#practice-observe-how-a-bracketed-filename-is-selected) | The exact selected name and the returned record |
+| What the program receives | [Inspect a native argument vector](handbook/terminal/18-quoting-expansion-and-redirection-in-practice.md#practice-verify-an-argument-vector-in-each-shell) | The number and contents of operands, including empty values |
+| Which setting reaches the child | [Compare child environment values](handbook/foundations/10-environment-variables.md#practice-compare-child-environment-values-in-bash-and-powershell) | Whether the setting is absent, empty, or populated |
+| Whether stdout preserved the record | [Check native output bytes](handbook/foundations/08-standard-input-standard-output-and-standard-error.md#practice-preserve-native-output-bytes-through-redirection) | The recorded bytes and the shell or cmdlet that wrote them |
+
+Use the [two-shell report practice](handbook/terminal/23-building-an-efficient-command-line-workflow.md#practice-check-the-same-report-from-two-shell-entry-points) to apply the observations to a small workflow. Change one boundary at a time when moving the practice to a new runner.
