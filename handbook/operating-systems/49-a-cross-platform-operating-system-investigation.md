@@ -37,6 +37,8 @@ For a learning exercise without a real failure, use this question:
 
 > Which storage, process context, memory state, service policy, and access rules govern this path right now?
 
+The [practice incident](#practical-observation) provides a repeatable failure with a process and two paths you can inspect.
+
 Create a notes file outside the target application's directories. Record timestamps with timezone, host identity, operating-system version, and whether the system is physical, virtual, containerized, or remotely mounted.
 
 ## 3. Build the layer map before commands
@@ -96,7 +98,6 @@ lsblk -o NAME,TYPE,FSTYPE,SIZE,MOUNTPOINTS
 stat -x /full/path
 ls -ldeO@ /full/path
 df -h /full/path
-diskutil info /full/path
 mount
 ```
 
@@ -110,7 +111,7 @@ Get-Partition
 Get-Disk
 ```
 
-Do not infer the path-to-volume relationship from matching sizes alone. On Windows, use the item's resolved drive or documented volume APIs; on Unix-like systems, use the mount containing that exact path. For UNC, NFS, SMB, or other remote paths, record the server and share/export as a dependency instead of looking for a local physical disk.
+Use the mount containing the exact path. If the final component is missing, record the failed path and inspect the closest existing parent. On macOS, pass the local volume's device identifier or mount point to `diskutil info`. On Windows, use `Get-Volume -FilePath $item.FullName` for an existing local file, then follow the volume to its partition where applicable. For remote storage, record the server and share or export. [Chapter 38](38-the-storage-stack-devices-volumes-filesystems-and-mounts.md) gives the platform-specific joins.
 
 Answer:
 
@@ -127,7 +128,7 @@ A PID alone is insufficient because IDs can be reused. Pair it with start time, 
 ### Linux
 
 ```bash
-ps -o pid,ppid,user,group,lstart,stat,etime,time,command -p PID
+ps -o pid,ppid,user,group,lstart,stat,etime,time,comm -p PID
 readlink /proc/PID/exe
 readlink /proc/PID/cwd
 cat /proc/PID/status
@@ -138,7 +139,7 @@ Access to `/proc` details may be restricted. Do not read `/proc/PID/environ` for
 ### macOS
 
 ```bash
-ps -o pid,ppid,user,group,lstart,state,etime,time,command -p PID
+ps -o pid,ppid,user,group,lstart,state,etime,time,comm -p PID
 lsof -a -p PID -d cwd
 ```
 
@@ -328,7 +329,48 @@ It narrows investigation before changes, prevents multi-variable guessing, and c
 
 ## Practical Observation
 
-Complete the investigation for one noncritical process or service and one path without elevating or changing state. Produce a one-page handoff containing the layer map, five timestamped observations, one supported conclusion, one uncertainty, and the next safe step. Delete or secure raw output that contains sensitive identifiers.
+Run the following Python 3 launcher from a scratch file. Both attempts use the same child program and identity. The launcher prints the intended file and starts the first child from a different directory. Each child pauses so you can inspect its PID and attempted path from another terminal.
+
+```python
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+probe = """
+import os
+from pathlib import Path
+
+requested = Path("settings.txt")
+print("Process ID:", os.getpid())
+print("Working directory:", Path.cwd())
+print("Attempted path:", requested.absolute())
+try:
+    contents = requested.read_text(encoding="utf-8")
+except FileNotFoundError:
+    print("Result: file not found")
+else:
+    print("Result:", contents)
+input("Record your observations in the other terminal, then press Enter. ")
+"""
+
+with TemporaryDirectory() as scratch:
+    root = Path(scratch)
+    config_dir = root / "config"
+    launch_dir = root / "launch"
+    config_dir.mkdir()
+    launch_dir.mkdir()
+    intended = config_dir / "settings.txt"
+    intended.write_text("sample settings", encoding="utf-8")
+    print("Intended file:", intended, flush=True)
+
+    for working_dir in (launch_dir, config_dir):
+        subprocess.run([sys.executable, "-I", "-c", probe], cwd=working_dir, check=True)
+```
+
+For the first attempt, record the PID and start time, the requested relative name, the missing path, the existing intended file, and the filesystem containing the relevant parent directory. Check the second attempt against your prediction. The working directory changes, and the same relative name now reaches the existing file. The repeated result supports a path-resolution explanation under the practice identity.
+
+Produce a one-page handoff with the layer map, five timestamped observations, a supported conclusion, an uncertainty, and a next check. In the fixture, you can explain the two outcomes and propose checking the real launcher's working directory if a service has the same symptom. When working on an actual incident, collect only the fields that distinguish your current hypotheses.
 
 ## Looking Ahead
 
@@ -340,3 +382,4 @@ Part IV established local namespaces, execution, resources, supervision, and aut
 - [Apple: Creating Launch Daemons and Agents](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
 - [Microsoft PowerShell: `Get-Process`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/get-process)
 - [Microsoft PowerShell: `Get-Acl`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-acl)
+- [Python: Subprocess launch context](https://docs.python.org/3/library/subprocess.html)
