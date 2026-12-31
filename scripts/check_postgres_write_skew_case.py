@@ -88,7 +88,7 @@ try:
     b = Session(container)
     connections.append(b)
     for connection in connections:
-        success(connection, r"\set VERBOSITY verbose")
+        success(connection, "\\set VERBOSITY verbose\nSELECT 1;", 1)
     success(a, setup)
     success(a, begin, 2)
     success(b, begin, 2)
