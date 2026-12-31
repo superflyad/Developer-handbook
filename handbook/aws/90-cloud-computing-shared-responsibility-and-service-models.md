@@ -346,6 +346,98 @@ Use:
 
 Unbounded parallel retry can turn a brief throttle into a sustained outage and a larger bill.
 
+### Practice: spend only the remaining retry budget
+
+Boto3's `total_max_attempts` includes the initial call. An outer workflow that permits two attempts and calls an SDK with three total attempts can make up to six service requests. Check the effective SDK settings and decide which layer owns retrying. [Boto3 retry settings](https://docs.aws.amazon.com/boto3/latest/guide/retries.html) · [AWS SDK retry behavior](https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html).
+
+The following read-only inventory exercise uses one service attempt per call, with a deterministic clock and jitter. The caller retries throttling, passes the remaining time to each request, and stops before a wait would consume that budget. A real client also has to enforce the I/O timeout on each call.
+
+```python
+from collections.abc import Callable
+import unittest
+
+
+class Throttled(Exception):
+    pass
+
+
+def read_inventory(
+    invoke_once: Callable[[float], str],
+    now: Callable[[], float],
+    sleep: Callable[[float], None],
+    jitter: Callable[[float], float],
+    *,
+    deadline: float,
+) -> str:
+    minimum_request_time = 0.1
+    for attempt in range(3):
+        remaining = deadline - now()
+        if remaining < minimum_request_time:
+            raise TimeoutError("insufficient time for an inventory request")
+        try:
+            return invoke_once(remaining)
+        except Throttled:
+            if attempt == 2:
+                raise
+            delay = jitter(0.5 * 2**attempt)
+            if deadline - now() - delay < minimum_request_time:
+                raise TimeoutError("retry would exhaust the deadline") from None
+            sleep(delay)
+    raise AssertionError("retry loop returned without an outcome")
+
+
+class RetryBudgetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.clock = 0.0
+        self.waits: list[float] = []
+        self.remaining: list[float] = []
+
+    def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.clock += seconds
+
+    def run_inventory(self, outcomes, deadline: float) -> str:
+        responses = iter(outcomes)
+
+        def invoke_once(remaining: float) -> str:
+            self.remaining.append(remaining)
+            self.clock += 0.2
+            outcome = next(responses)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        return read_inventory(
+            invoke_once, lambda: self.clock, self.sleep, lambda ceiling: ceiling / 2,
+            deadline=deadline,
+        )
+
+    def test_two_throttles_then_success(self) -> None:
+        self.assertEqual("inventory", self.run_inventory([Throttled(), Throttled(), "inventory"], 2))
+        self.assertEqual([0.25, 0.5], self.waits)
+        self.assertEqual(3, len(self.remaining))
+        self.assertLess(self.remaining[2], self.remaining[1])
+
+    def test_deadline_prevents_retry(self) -> None:
+        with self.assertRaisesRegex(TimeoutError, "exhaust the deadline"):
+            self.run_inventory([Throttled()], 0.4)
+        self.assertEqual([], self.waits)
+        self.assertEqual(1, len(self.remaining))
+
+    def test_retry_limit_stops_after_three_attempts(self) -> None:
+        with self.assertRaises(Throttled):
+            self.run_inventory([Throttled(), Throttled(), Throttled()], 3)
+        self.assertEqual(3, len(self.remaining))
+        self.assertEqual([0.25, 0.5], self.waits)
+
+    def test_permission_failure_is_reported_without_retry(self) -> None:
+        with self.assertRaises(PermissionError):
+            self.run_inventory([PermissionError()], 2)
+        self.assertEqual(1, len(self.remaining))
+```
+
+Save as `test_retry_budget.py` and run `python -m unittest -v test_retry_budget.py`. The deterministic jitter makes the test repeatable. In production, use the SDK's documented retry mode or randomize within a backoff bound. If a write times out and its result is unknown, resolve the outcome or follow the API's idempotency contract. [AWS guidance on backoff and jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) · [AWS guidance on idempotent APIs](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/).
+
 ## 21. Capacity is not guaranteed by an adjustable quota
 
 A quota grants permission to request up to a value; it does not necessarily reserve physical capacity at the moment of need.
