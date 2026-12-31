@@ -4,6 +4,8 @@ The roadmap moves from operating-system fundamentals toward designing, operating
 
 Published material is organized into Parts and Chapters. The sequence is directional rather than frozen: chapters may be revised or reorganized when stronger dependencies and better learning paths become clear.
 
+For work that crosses parts, [choose a route in the reader guide](HOW_TO_USE_THIS_HANDBOOK.md#choose-a-route-across-parts).
+
 ## Part I: Foundations: Building the Machine
 
 Use Part I to predict what happens when you enter a command. A local Bash or Zsh session is enough for the observations. Git Bash or a Linux shell in WSL works for the examples that call for a Unix-style shell. Follow each exercise's platform notes.
