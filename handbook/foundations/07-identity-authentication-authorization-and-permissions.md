@@ -386,13 +386,9 @@ This chapter connects directly to:
 
 ## From the Field
 
-A deployment pipeline can authenticate to AWS successfully but receives an access-denied response when uploading an artifact.
+A deployment pipeline calls AWS STS successfully but gets an access-denied response when uploading an artifact to S3. Use [GetCallerIdentity](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html) from the same job and credential configuration to confirm the user or role whose credentials are in use.
 
-The credentials are valid. Authentication succeeded.
-
-The failure is authorization: the assumed role lacks the required `s3:PutObject` permission for the target resource.
-
-Treating the issue as a login problem wastes time. Separating authentication from authorization points directly to the policy evaluation.
+Then review the denied operation and the destination bucket and key. An upload can be denied because an applicable policy lacks an allow, because a policy explicitly denies the request, or because an additional operation such as using a KMS key is denied. The principal returned by STS tells you whose request to investigate. Use the exact S3 diagnostic and the [AWS guide to S3 access-denied errors](https://docs.aws.amazon.com/AmazonS3/latest/userguide/troubleshoot-403-errors.html) to narrow the policy layer.
 
 ## Engineering Review
 
@@ -426,18 +422,35 @@ It prevents trial-and-error privilege escalation and helps locate the actual fai
 
 ## Practical observation
 
-On a Unix-like system, the following concepts can be inspected separately:
+Compare the identity making a request with the ownership and permissions of its target. In a Unix-like shell, inspect the current process identity and the directory you are working in.
 
-- the current user's identity,
-- the groups associated with that identity,
-- the identity attached to a process,
-- the ownership of a file,
-- the permissions attached to that file.
+```bash
+printf 'Effective user ID: '
+id -u
+printf 'Reported group IDs: '
+id -G
+ls -ldn .
+```
 
-The commands for inspecting them come later. For now, keep the model clear: a process acts, credentials identify it, the kernel evaluates authority, and the resource is either exposed or protected.
+The first line identifies the effective user. The next command shows group IDs associated with the current process, including supplementary groups and any distinct real and effective group IDs. In the listing, locate the directory's owning user and group IDs and the three permission classes. For a request to open a known file in that directory, consider which class applies and whether it allows search. To list the directory's entries, ask about directory read permission. See [POSIX id](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/id.html).
+
+In Windows PowerShell, gather the corresponding evidence from the access token and the directory's security descriptor.
+
+```powershell
+whoami /user
+whoami /groups
+Get-Acl -LiteralPath . | Select-Object Owner, AccessToString
+```
+
+The `whoami` calls describe the requesting identity and its groups. `Get-Acl` describes the target resource. To explain a failure, combine these observations with the operation and any applicable policy. See [Windows whoami](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/whoami) and [PowerShell Get-Acl](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-acl).
 
 ## References
 
 - [Linux manual: `credentials(7)`](https://man7.org/linux/man-pages/man7/credentials.7.html)
 - [Linux manual: `capabilities(7)`](https://man7.org/linux/man-pages/man7/capabilities.7.html)
 - [AWS IAM: user groups](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_groups.html)
+- [POSIX id](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/id.html)
+- [Windows whoami](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/whoami)
+- [PowerShell Get-Acl](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-acl)
+- [AWS STS GetCallerIdentity](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html)
+- [AWS S3 access-denied errors](https://docs.aws.amazon.com/AmazonS3/latest/userguide/troubleshoot-403-errors.html)
