@@ -157,6 +157,37 @@ with TemporaryDirectory() as directory:
 
 The reads return `A`, `B`, `A`, and `C`. The original and duplicate advance the same offset, while the separate open starts at byte zero. Closing the duplicate leaves the original usable. The reads are unbuffered so Python's read-ahead cannot advance the offset beyond the byte returned to the caller.
 
+### Practice: compare path identity before and after a replacement
+
+Two pathnames name the same file object. Predict what each name will open after one is replaced with a candidate. Use Python 3.11 or later in a temporary directory on a filesystem that supports hard links. If the filesystem does not support them or local policy forbids creation, use a compatible disposable filesystem for this practice.
+
+```python
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    live = root / "live.txt"
+    alias = root / "archive-name.txt"
+    candidate = root / "candidate.txt"
+
+    live.write_text("first report", encoding="utf-8")
+    os.link(live, alias)
+    assert os.path.samefile(live, alias)
+    print("initially one file")
+
+    candidate.write_text("second report", encoding="utf-8")
+    os.replace(candidate, live)
+    assert not os.path.samefile(live, alias)
+    assert live.read_text(encoding="utf-8") == "second report"
+    assert alias.read_text(encoding="utf-8") == "first report"
+    print("live.txt opens the second report")
+    print("archive-name.txt opens the first report")
+```
+
+The [Python file identity check](https://docs.python.org/3.14/library/os.path.html#os.path.samefile) compares the file objects named by the paths. The [file replacement API](https://docs.python.org/3.14/library/os.html#os.replace) operates on the nominated source and destination. The result explains why a path can keep the same spelling while it starts resolving to a different object. For [automation recovery](../automation/74-idempotency-state-retries-and-recovery.md), identify which name readers reopen and which object a recovery reference still names.
+
 ## Looking Ahead
 
 Paths expose a namespace, but the namespace must be attached to storage or another provider. Chapter 38 traces a path down through mounts, filesystems, volumes, and devices.
