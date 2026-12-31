@@ -536,6 +536,40 @@ It avoids missing events, duplicate effects, unbounded retries, orphaned workflo
 
 Pick one production message and trace it from business commit through publication, delivery, effect, acknowledgment, retry, DLQ, and replay. At every boundary, simulate a crash after the effect but before the next record. Any step that cannot identify the prior outcome is a duplicate or loss risk.
 
+### Practice: count delivery attempts and completed effects
+
+A worker retries delivery and the telemetry export can include the same event twice. Decide how many logical events arrived, how many attempts ran, and how many events have commit evidence. The synthetic log includes an ambiguous outcome, so keep one event open while reconstructing the run.
+
+```python
+records = [
+    ("e1", "a1", "timeout"),
+    ("e1", "a2", "committed"),
+    ("e1", "a2", "committed"),
+    ("e2", "a1", "committed"),
+    ("e2", "a2", "already applied"),
+    ("e3", "a1", "timeout"),
+]
+attempts = {}
+for event_id, attempt_id, outcome in records:
+    key = (event_id, attempt_id)
+    if key in attempts and attempts[key] != outcome:
+        raise ValueError(f"conflicting outcome for {key}")
+    attempts[key] = outcome
+
+events = {event_id for event_id, _ in attempts}
+commit_reports = [
+    event_id for (event_id, _), outcome in attempts.items() if outcome == "committed"
+]
+committed_events = set(commit_reports)
+unresolved = events - committed_events
+assert len(commit_reports) == len(committed_events)
+assert (len(events), len(attempts), len(committed_events), unresolved) == (3, 5, 2, {"e3"})
+print("events", len(events), "attempts", len(attempts), "events with commit", len(committed_events))
+print("needs reconciliation", sorted(unresolved))
+```
+
+In this fixture each committed attempt reports a distinct write. If two attempts report commits for the same event, reconcile their persisted effects. For a real worker, identify which local or provider record establishes that effect. A timeout leaves the outcome open. Use [structured events](../observability/120-logs-and-structured-events.md) to carry distinct event and attempt identities, then use [state recovery](../automation/74-idempotency-state-retries-and-recovery.md) to decide what a second attempt may change.
+
 ## Looking Ahead
 
 Queues and workflows rely on time, ownership, membership, and exclusive action. Chapter 113 explains why clocks, leases, locks, fencing tokens, leaders, quorums, and consensus boundaries become difficult across machines.
