@@ -177,7 +177,7 @@ Do not rebuild separately for staging and production. A rebuild can resolve diff
 
 Environment-specific configuration should be supplied at runtime or represented as a separately versioned input, not baked through hidden rebuilds.
 
-## 12. Attach evidence to the artifact
+## 12. Attach evidence to the artifact {#12-attach-evidence-to-the-artifact}
 
 Useful release evidence can include:
 
@@ -744,6 +744,18 @@ Run the example and trace the evidence through the tests. Use the successful sta
 | A newer deployment follows the plan's deployment | Refuse rollback and leave the newer digest in place. |
 
 For a release you are authorized to review, collect the artifact digest, environment identity, deployment record, and the evidence used for verification. Check that each observation names the same artifact and the intended environment when the release moves forward or rolls back.
+
+### Practice: distinguish a deployed setting from its effect
+
+A canary rollout makes an explicit zero retry limit meaningful. The config read shows zero. Before expanding the rollout, use a disposable probe that fails its first attempt and records each subsequent attempt. In the omitted-limit case, keep the fault behavior constant and verify the default separately.
+
+| Cohort | Serving revision observed | Probe with zero | Probe with omitted limit | Decision |
+| --- | --- | --- | --- | --- |
+| A | Candidate | 0 additional attempts | 3 additional attempts | Candidate meets both checks for this cohort |
+| B | Previous worker | 3 additional attempts | 3 additional attempts | Hold expansion and locate the worker still using the old semantics |
+| C | Candidate reported by the deploy controller | No matching trace | 3 additional attempts | Obtain a correlated zero-limit observation |
+
+Use one correlation identifier for each probe and record the worker and revision that produced its result. Keep the fabricated fault and test records in the verification environment. Use [the CI lifecycle's artifact checks](77-a-complete-ci-cd-automation-lifecycle.md#12-attach-evidence-to-the-artifact) to tie the expected build to the rollout and [causal context](../observability/122-traces-profiles-and-causal-context.md) to follow the actual caller. A successful label check and a passing default case leave the behavior of explicit zero open.
 
 ## Looking Ahead
 
