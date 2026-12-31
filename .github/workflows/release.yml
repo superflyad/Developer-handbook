@@ -92,8 +92,14 @@ jobs:
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" dist/* --clobber
           else
-            gh release create "$RELEASE_TAG" dist/* \
-              --verify-tag \
-              --title "The Developer Handbook $RELEASE_TAG" \
+            release_flags=(
+              --verify-tag
+              --title "The Developer Handbook $RELEASE_TAG"
               --generate-notes
+            )
+            version_without_build=${RELEASE_TAG%%+*}
+            if [[ "$version_without_build" == *-* ]]; then
+              release_flags+=(--prerelease --latest=false)
+            fi
+            gh release create "$RELEASE_TAG" dist/* "${release_flags[@]}"
           fi
