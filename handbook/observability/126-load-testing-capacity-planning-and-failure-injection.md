@@ -630,6 +630,35 @@ On the next performance dashboard, place offered arrivals, successful completion
 
 Chapter 127 turns the SLO, capacity, failure, and recovery signals into incident roles, severity, command, communication, mitigation, evidence preservation, and safe restoration under time pressure.
 
+### Practice: carry the success denominator into a latency review
+
+A candidate saves work on fast requests but times out more slow ones. The dashboard's p95 uses only successful requests. Compare the latency figure with the success fraction before approving the change.
+
+```python
+from math import ceil
+
+
+def summarize(outcomes):
+    latencies = sorted(value for value in outcomes if value is not None)
+    successes = len(latencies)
+    p95 = latencies[ceil(0.95 * successes) - 1] if successes else None
+    return p95, successes, len(outcomes)
+
+
+baseline = [80] * 90 + [180] * 10
+candidate = [65] * 95 + [None] * 5
+old = summarize(baseline)
+new = summarize(candidate)
+assert old == (180, 100, 100)
+assert new == (65, 95, 100)
+assert summarize([None]) == (None, 0, 1)
+print("success-only p95, successful requests, admitted requests")
+print("baseline", old)
+print("candidate", new)
+```
+
+This synthetic example uses the nearest-rank definition of p95 and represents timeouts as `None`. A gate requiring at least 99 successful requests per 100 rejects the candidate even though its successful requests finish faster. Preserve the attempted load, deadlines, success definition, and any unsent work when comparing versions. Apply the [SLI contract](121-metrics-slis-slos-and-actionable-alerts.md) before treating a successful-request latency figure as a user outcome.
+
 ## References
 
 - [Grafana k6 documentation: Open and closed models](https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/open-vs-closed/)
