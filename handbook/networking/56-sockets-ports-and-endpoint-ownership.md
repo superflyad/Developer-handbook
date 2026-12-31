@@ -45,7 +45,7 @@ Operating-system reuse rules and socket options can permit additional combinatio
 
 ## 3. Port numbers are 16-bit protocol namespaces
 
-TCP and UDP each have their own 16-bit port-number space, ranging from 0 through 65535. IANA divides the registry into System Ports, User Ports, and Dynamic/Private Ports for assignment policy. Operating systems choose ephemeral client ports from configurable ranges that do not have to match the entire IANA dynamic range.
+TCP and UDP each have their own 16-bit port-number space, ranging from 0 through 65535. IANA reserves port 0. Passing 0 to a socket's local `bind` call requests a port from the operating system. Read the assigned port with `getsockname()`. IANA divides the registry into System Ports, User Ports, and Dynamic/Private Ports for assignment policy. The operating system's ephemeral port range is a separate setting.
 
 An IANA registration documents conventional use; it does not inspect current traffic or guarantee that the registered protocol is running. An HTTP server can listen on 8080, arbitrary software can use 443, and a NAT can map one external port to another internal port.
 
@@ -199,7 +199,33 @@ It prevents teams from changing firewalls or killing processes before confirming
 
 ## Practical Observation
 
-Choose one networked application you own. Record its listening or connected socket's protocol, local address and port, remote endpoint if present, state, namespace, PID, start time, and process name. Explain what each field proves and what it does not. Do not terminate the process or expose another user's endpoints.
+Create a TCP listener and match it to its process. Save this block as `listener.py` in a scratch directory and run `python listener.py` in a terminal.
+
+```python
+import os
+import socket
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    address, port = listener.getsockname()
+    print(f"TCP {address}:{port}, PID {os.getpid()}", flush=True)
+    input("Press Enter to close the listener. ")
+```
+
+Leave that terminal open. In a second terminal on the same Windows host, replace the sample port and PID with the values Python printed.
+
+```powershell
+$port = 50000
+$listenerPid = 1234
+$listener = Get-NetTCPConnection -State Listen -LocalPort $port -OwningProcess $listenerPid
+$listener | Select-Object LocalAddress, LocalPort, State, OwningProcess
+Get-Process -Id $listener.OwningProcess | Select-Object Id, ProcessName, StartTime
+```
+
+Expect the loopback address `127.0.0.1`, the assigned port and PID, and state `Listen`. The program never accepts a connection or sends a response. The listener row establishes that a local process owns a listening socket. Linux and macOS readers can match the printed endpoint and PID using the TCP listener commands in the table.
+
+Press Enter in the first terminal. Repeat the `Get-NetTCPConnection` command and confirm the previous row is gone. The filtered command can report that it found no matching object. Capture the address, port, state, PID, and process start time together when applying this workflow to a real service, since a later process can reuse a PID or a port.
 
 ## Looking Ahead
 
@@ -211,3 +237,7 @@ Sockets expose transport services, but TCP and UDP provide different contracts. 
 - [Microsoft Winsock2 API: Functions](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/)
 - [RFC 6335: Service Name and Port Number Registry Procedures](https://www.rfc-editor.org/rfc/rfc6335)
 - [IANA Service Name and Transport Protocol Port Number Registry](https://www.iana.org/assignments/service-names-port-numbers/)
+- [Python: Low-level socket interface](https://docs.python.org/3/library/socket.html)
+- [Microsoft Winsock: `bind`](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-bind)
+- [Microsoft PowerShell: `Get-NetTCPConnection`](https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-nettcpconnection)
+- [Microsoft PowerShell: `Get-Process`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/get-process)
