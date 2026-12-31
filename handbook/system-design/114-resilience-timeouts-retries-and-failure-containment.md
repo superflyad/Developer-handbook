@@ -107,6 +107,35 @@ Bound attempts, maximum delay, and total elapsed time. Respect a trustworthy ser
 
 Jitter is not a cure for persistent overload. Admission control and load shedding must reduce total offered work.
 
+### Practice: decide whether Retry-After fits the remaining deadline
+
+An idempotent read gets a temporary HTTP error and a trusted `Retry-After` delay of one second. The client also sampled 250 ms of local backoff. It needs at least 350 ms to make another attempt and return the result. Decide whether to retry if the error arrives 600, 650, or 700 ms into a request with a two-second deadline.
+
+Run this Python 3 fixture. It uses a monotonic timeline relative to the original request start. The HTTP delay has already been parsed and converted to milliseconds.
+
+```python
+def retry_start(now_ms, received_ms, deadline_ms, server_wait_ms, backoff_ms, required_ms):
+    eligible_at = received_ms + max(server_wait_ms, backoff_ms)
+    start = max(now_ms, eligible_at)
+    return start if start + required_ms <= deadline_ms else None
+
+
+def schedule(now, received, server_wait=1_000, local_backoff=250):
+    return retry_start(now, received, 2_000, server_wait, local_backoff, 350)
+
+
+assert schedule(600, 600) == 1_600
+assert schedule(650, 650) == 1_650
+assert schedule(700, 700) is None
+assert schedule(1_700, 600) is None  # Local scheduling delay used the remaining reserve.
+assert schedule(600, 600, server_wait=0, local_backoff=400) == 1_000
+print("Respect the longer delay and skip attempts that cannot fit.")
+```
+
+The 650 ms response is the modeled boundary. The next attempt can start at 1,650 ms and still has the full 350 ms reserve. The 700 ms response would require shortening the server delay or extending the original deadline to make another attempt. Return the available result or failure instead. Recheck remaining time when the delay expires, since queues and scheduling can consume the reserve after the initial decision.
+
+[RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3) defines `Retry-After` as either delay seconds or an HTTP date. [RFC 6585](https://www.rfc-editor.org/rfc/rfc6585.html#section-4) permits it with a `429 Too Many Requests` response. Convert an absolute HTTP date with an explicit clock-skew policy before scheduling on a process's monotonic clock. Apply this timing check after checking that the operation is safe to repeat, retry attempts remain, and the dependency can accept more work.
+
 ## 8. Use retry budgets
 
 A retry budget caps retry traffic relative to useful original traffic or available capacity. It prevents a high error rate from converting into unlimited additional load.
