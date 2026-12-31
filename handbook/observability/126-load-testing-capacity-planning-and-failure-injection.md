@@ -51,6 +51,36 @@ The distinction changes what overload looks like. In a closed model, slower resp
 
 Neither model is universally correct. Model the real feedback loop. For a browser journey, a closed session model may capture user think time, while an open model separately tests an ingress event stream. State the reason in the plan.
 
+### Practice: change response time while keeping each load model fixed
+
+Use the loopback k6 fixture later in this chapter to compare a scheduled arrival stream with a fixed population of virtual users. The service response delay is the variable. Run four trials, combining each load model with a 50 ms and 200 ms handler delay.
+
+For all four trials, use eight virtual users, a three-second measurement, and the same one-second grace period. To make the fixture's local listener suitable for the closed test's simultaneous starts, add this subclass and use it in the server context manager.
+
+```python
+class LabServer(ThreadingHTTPServer):
+    request_queue_size = 32
+```
+
+In the fixture's final `try` block, use one `result = trial(Path(directory), server.server_port, users=8)`. Replace the two-run report and its assertions after the server context with `print(result)`. Change the handler's sleep for each delay. Keep the original `constant-arrival-rate` scenario for the open trials. For the closed trials, replace the `fixed` entry in `scenarios` with this one.
+
+```javascript
+fixed: {
+  executor: 'constant-vus', vus: users, duration: '3s', gracefulStop: '1s',
+},
+```
+
+Predict the arrival and completion differences before running the tests. The following is one Windows run with k6 2.4.0. All four trials completed without HTTP failures or dropped iterations.
+
+| Workload model | Handler delay | Completed requests | Sent-request p95 |
+| --- | ---: | ---: | ---: |
+| Open at 20 per second | 50 ms | 60 | 53 ms |
+| Open at 20 per second | 200 ms | 61 | 203 ms |
+| Closed at eight users | 50 ms | 456 | 55 ms |
+| Closed at eight users | 200 ms | 120 | 203 ms |
+
+With enough available workers, the open trials sustain about the same arrival rate as the response delay increases. Each closed virtual user waits for its previous request to complete, so the slower response reduces the offered traffic. There are no dropped iterations in the closed runs because they have no independent arrival schedule against which to count drops. The two models create different demand. Choose the model from the behavior of your real callers and measure the corresponding offered work alongside latency. See [Grafana's open and closed model documentation](https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/open-vs-closed/).
+
 ## 4. Prevent coordinated omission
 
 Coordinated omission occurs when the load generator waits for a slow response before scheduling work that should have arrived during the wait. The missing requests also remove their waiting time from the latency distribution. A service pauses for five seconds, but the report contains one five-second result instead of the queue of delayed arrivals that users would have experienced.
