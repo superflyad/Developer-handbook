@@ -91,6 +91,50 @@ Tag-based retention can fail when tags move or are absent. Inventory actual task
 
 Keep enough old artifacts to roll back code while maintaining database and event compatibility. Retaining an image whose runtime, certificate, schema, or secret no longer works is not a tested rollback.
 
+### Practice: protect a pull-ready rollback image in ECR
+
+The repository has a deployed digest, a previous digest reserved for immediate rollback, and an older retired digest. An archived image can still appear in image inventory. It becomes pullable only after it is restored. Use the lifecycle preview to see which digests an archive or expiration action would affect. Include the approved index and the platform images used by the deployment in the inventory. [ECR lifecycle evaluation](https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html) · [ECR image archival](https://docs.aws.amazon.com/AmazonECR/latest/userguide/archive-image.html).
+
+```python
+import unittest
+
+
+def rollback_conflicts(preview: dict, pull_ready: set[str]) -> set[str]:
+    if preview.get("status") != "COMPLETE" or preview.get("nextToken"):
+        raise ValueError("need a complete single-page preview for this exercise")
+    affected = set()
+    for row in preview["previewResults"]:
+        action = row["action"]["type"]
+        if action not in {"EXPIRE", "TRANSITION"}:
+            raise ValueError(f"unrecognized lifecycle action: {action}")
+        affected.add(row["imageDigest"])
+    return pull_ready & affected
+
+
+DEPLOYED = "sha256:" + "a" * 64
+ROLLBACK = "sha256:" + "b" * 64
+RETIRED = "sha256:" + "c" * 64
+
+
+class EcrPreviewTests(unittest.TestCase):
+    def test_archival_of_rollback_digest_is_a_conflict(self):
+        sample = {
+            "status": "COMPLETE",
+            "previewResults": [
+                {"imageDigest": ROLLBACK, "action": {"type": "TRANSITION"}},
+                {"imageDigest": RETIRED, "action": {"type": "EXPIRE"}},
+            ],
+        }
+        self.assertEqual(rollback_conflicts(sample, {DEPLOYED, ROLLBACK}), {ROLLBACK})
+
+    def test_a_partial_preview_cannot_establish_safety(self):
+        sample = {"status": "COMPLETE", "nextToken": "another-page", "previewResults": []}
+        with self.assertRaisesRegex(ValueError, "complete single-page preview"):
+            rollback_conflicts(sample, {DEPLOYED, ROLLBACK})
+```
+
+Save as `test_ecr_preview.py` and run `python -m unittest -v test_ecr_preview.py`. The fixture checks actions for one repository. In a real review, collect every page, confirm the repository and Region, and join the preview to current deployment references and rollback requirements. After any policy change, verify pull-readiness from a clean approved runtime in the recovery environment. [GetLifecyclePolicyPreview](https://docs.aws.amazon.com/AmazonECR/latest/APIReference/API_GetLifecyclePolicyPreview.html) · [Lifecycle action values](https://docs.aws.amazon.com/AmazonECR/latest/APIReference/API_LifecyclePolicyRuleAction.html).
+
 ## 6. An ECS task definition is a versioned workload blueprint
 
 An ECS task definition describes one or more containers that should be placed together. It includes image, command, CPU and memory, ports, environment, secrets, logging, health, volumes, network mode, compatibility, task role, and task execution role. Registering a change creates a new numbered revision.
