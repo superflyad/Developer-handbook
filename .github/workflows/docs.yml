@@ -28,6 +28,9 @@ jobs:
       - name: Check chapter structure and local links
         run: python3 scripts/check_docs.py
 
+      - name: Run selected Bash exercises on Linux
+        run: python3 scripts/check_bash_examples.py
+
   build-site:
     name: Build searchable website
     needs: validate
