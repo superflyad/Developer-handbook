@@ -247,6 +247,78 @@ If the tool must recalculate the plan, the prior approval no longer applies when
 
 CloudFormation invalidates other change sets after one changes the stack. Terraform saved plans bind configuration and prior-state assumptions. In both cases, detect staleness rather than pretending the old proposal remains authoritative.
 
+### Practice: reject a saved plan after another apply
+
+Run this exercise with Terraform 1.4 or later and Python 3.10 or later. It creates a disposable local state with the built-in `terraform_data` resource. Two plans are saved from the same starting state. Predict what will happen to the first plan after the second one is applied. The example uses synthetic input and needs no AWS credentials or provider download. [Terraform saved plans](https://developer.hashicorp.com/terraform/cli/commands/plan) · [Built-in terraform_data resource](https://developer.hashicorp.com/terraform/language/resources/terraform-data).
+
+Save as `test_saved_plan.py`:
+
+```python
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+
+
+CONFIG = """
+terraform {
+  required_version = ">= 1.4"
+}
+
+variable "release_label" {
+  type = string
+}
+
+resource "terraform_data" "release" {
+  input = var.release_label
+}
+
+output "release_label" {
+  value = terraform_data.release.output
+}
+"""
+
+
+class SavedPlanTests(unittest.TestCase):
+    def test_a_saved_plan_cannot_apply_after_a_second_writer(self) -> None:
+        executable = shutil.which("terraform")
+        self.assertIsNotNone(executable, "Install Terraform before running this exercise")
+        with TemporaryDirectory(prefix="handbook-terraform-") as directory:
+            workspace = Path(directory)
+            (workspace / "main.tf").write_text(CONFIG, encoding="utf-8")
+            cli_config = workspace / "terraform.rc"
+            cli_config.write_text("", encoding="utf-8")
+            environment = {
+                key: value for key, value in os.environ.items()
+                if not key.upper().startswith("TF_")
+            }
+            environment["TF_CLI_CONFIG_FILE"] = str(cli_config)
+            environment["CHECKPOINT_DISABLE"] = "1"
+
+            def terraform(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [executable, *args], cwd=workspace, env=environment,
+                    text=True, capture_output=True, timeout=30, check=check,
+                )
+
+            terraform("init", "-input=false", "-no-color")
+            terraform("apply", "-auto-approve", "-input=false", "-no-color", "-var=release_label=initial")
+            terraform("plan", "-input=false", "-no-color", "-var=release_label=first", "-out=first.tfplan")
+            terraform("plan", "-input=false", "-no-color", "-var=release_label=second", "-out=second.tfplan")
+            terraform("apply", "-input=false", "-no-color", "second.tfplan")
+
+            stale = terraform("apply", "-input=false", "-no-color", "first.tfplan", check=False)
+            self.assertNotEqual(stale.returncode, 0, stale.stdout)
+            self.assertIn("Saved plan is stale", stale.stderr)
+            current = terraform("output", "-json", "release_label")
+            self.assertEqual("second", json.loads(current.stdout))
+```
+
+Run `python -m unittest -v test_saved_plan.py`. The rejected apply leaves the second value in state. In a shared workflow, generate a new plan from fresh state, review its operations, and renew approval before execution. Treat saved plans as restricted artifacts because they can contain sensitive values. [Applying a Terraform saved plan](https://developer.hashicorp.com/terraform/cli/commands/apply#saved-plan-mode).
+
 ## 11. Separate build, review, and execution identities
 
 A developer or pull-request job can format, test, synthesize, and request a read-only plan without permanent production administrator credentials. A controlled deployment identity can execute the approved operations.
@@ -521,7 +593,7 @@ For each drill, observe detection, containment, decision authority, recovery, ev
 
 ## 26. Encode the minimum delivery contract
 
-The following Python model is intentionally smaller than a real deployment system. It makes high-risk assumptions executable.
+This local model checks that a plan's approval applies to the exact proposal, target, and state about to be used. An approval can refer to a saved Terraform plan's digest or an exact CloudFormation change set ID. The planned target includes the account, Region, and stack or state identity. A later business check records evidence about the deployment that actually occurred. [Terraform saved-plan mode](https://developer.hashicorp.com/terraform/cli/commands/apply#saved-plan-mode) · [CloudFormation change sets](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html).
 
 ```python
 from dataclasses import dataclass
@@ -543,7 +615,18 @@ class StateContract:
 
 
 @dataclass(frozen=True)
+class DeploymentTarget:
+    account: str
+    region: str
+    stack_or_state: str
+
+
+@dataclass(frozen=True)
 class ChangeContract:
+    approved_plan_identity: str
+    execution_plan_identity: str
+    planned_target: DeploymentTarget
+    execution_target: DeploymentTarget
     source_revision: str
     planned_source_revision: str
     environment_revision: str
@@ -560,13 +643,15 @@ class ChangeContract:
     post_deploy_platform_check: bool
     data_disposition_classified: bool
 
-    def validate(self, maximum_restore_age_days: int = 90) -> None:
+    def validate_before_apply(self, maximum_restore_age_days: int = 90) -> None:
+        if not self.approved_plan_identity or self.approved_plan_identity != self.execution_plan_identity:
+            raise ValueError("execution proposal differs from the approved plan")
+        if self.planned_target != self.execution_target:
+            raise ValueError("execution target differs from the approved target")
         if self.source_revision != self.planned_source_revision:
             raise ValueError("plan does not match source revision")
         if self.environment_revision != self.planned_environment_revision:
             raise ValueError("plan is stale for the environment")
-        if self.artifact_digest != self.deployed_artifact_digest:
-            raise ValueError("deployment rebuilt or substituted the artifact")
         if not self.destructive_changes_reviewed or not self.replacements_reviewed:
             raise ValueError("destructive and replacement operations require review")
         if not self.policy_checks_passed or not self.cost_reviewed:
@@ -575,12 +660,17 @@ class ChangeContract:
             raise ValueError("backup must be verified before risky change")
         if not 0 <= self.restore_test_age_days <= maximum_restore_age_days:
             raise ValueError("restore test evidence is missing or stale")
+        if not self.data_disposition_classified:
+            raise ValueError("teardown data disposition is unclassified")
+
+    def validate(self) -> None:
+        self.validate_before_apply()
+        if self.artifact_digest != self.deployed_artifact_digest:
+            raise ValueError("deployment rebuilt or substituted the artifact")
         if not self.post_deploy_business_check:
             raise ValueError("business outcome was not verified")
         if not self.post_deploy_platform_check:
             raise ValueError("platform outcome was not verified")
-        if not self.data_disposition_classified:
-            raise ValueError("teardown data disposition is unclassified")
 
 
 @dataclass(frozen=True)
@@ -596,14 +686,17 @@ class DeliveryContract:
 Executable tests turn the review claims into regression checks:
 
 ```python
+from dataclasses import replace
 import unittest
 
-from delivery_contract import ChangeContract, DeliveryContract, StateContract
+from delivery_contract import ChangeContract, DeliveryContract, DeploymentTarget, StateContract
 
 
 def valid_contract() -> DeliveryContract:
     state = StateContract(True, True, True, True, True)
+    target = DeploymentTarget("workload-account", "us-east-2", "orders-prod-state")
     change = ChangeContract(
+        "plan:reviewed", "plan:reviewed", target, target,
         "git:abc", "git:abc", "state:42", "state:42",
         "sha256:image", "sha256:image", True, True, True, True,
         True, 21, True, True, True,
@@ -627,6 +720,23 @@ class DeliveryContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stale"):
             DeliveryContract(contract.state, ChangeContract(**fields)).validate()
 
+    def test_replanned_bytes_need_a_new_approval(self) -> None:
+        change = valid_contract().change
+        with self.assertRaisesRegex(ValueError, "approved plan"):
+            replace(change, execution_plan_identity="plan:recalculated").validate_before_apply()
+
+    def test_matching_plan_cannot_execute_in_another_target(self) -> None:
+        change = valid_contract().change
+        for field, value in (
+            ("account", "sandbox-account"),
+            ("region", "us-west-2"),
+            ("stack_or_state", "payments-prod-state"),
+        ):
+            with self.subTest(field=field):
+                other = replace(change.execution_target, **{field: value})
+                with self.assertRaisesRegex(ValueError, "approved target"):
+                    replace(change, execution_target=other).validate_before_apply()
+
     def test_unreviewed_replacement_is_rejected(self) -> None:
         contract = valid_contract()
         fields = {**contract.change.__dict__, "replacements_reviewed": False}
@@ -647,9 +757,10 @@ class DeliveryContractTests(unittest.TestCase):
 
     def test_missing_business_check_is_rejected(self) -> None:
         contract = valid_contract()
-        fields = {**contract.change.__dict__, "post_deploy_business_check": False}
+        pending = replace(contract.change, post_deploy_business_check=False)
+        pending.validate_before_apply()
         with self.assertRaisesRegex(ValueError, "business outcome"):
-            DeliveryContract(contract.state, ChangeContract(**fields)).validate()
+            replace(contract, change=pending).validate()
 
     def test_unclassified_teardown_is_rejected(self) -> None:
         contract = valid_contract()
@@ -667,6 +778,8 @@ Save the blocks as `delivery_contract.py` and `test_delivery_contract.py`, then 
 ```bash
 python -m unittest -v test_delivery_contract.py
 ```
+
+The identifiers in this test are synthetic. Before apply, resolve the execution account and Region and the backend or stack from the same context that will run the operation. Serialize that check and apply with the workflow's deployment lock, and keep tool-managed state locking enabled. If they changed, review a new plan. Afterwards, record the observed artifact, platform checks, and business result separately.
 
 A production implementation should derive these claims from signed source and artifact metadata, state backend revisions and locks, CloudFormation change sets or Terraform plans, policy results, backup and restore systems, deployment events, telemetry, synthetic business checks, and resource inventory. The validator should use read-only access wherever possible and must never apply a plan merely to determine whether the plan is safe.
 

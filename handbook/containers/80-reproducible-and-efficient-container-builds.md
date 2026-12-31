@@ -259,11 +259,11 @@ Measure compressed transfer, unpacked storage, shared layers, cold-start behavio
 
 ## 17. A reviewable multi-stage pattern
 
-This example expects CI to supply reviewed digest-pinned Python build and runtime image references. It copies only application source from the tested stage and uses temporary bind mounts to install wheels without adding the wheel directory to a runtime layer:
+This example expects CI to supply reviewed digest-pinned Python build and runtime image references with compatible Python ABIs and platform libraries. The requirements lock lists exact versions and hashes of the complete dependency set for that environment. The download step carries those exact wheel bytes into offline installs in both stages.
 
 ```dockerfile
 # syntax=docker/dockerfile:1.19
-# check=error=true
+# check=skip=InvalidDefaultArgInFrom;error=true
 
 ARG BUILD_IMAGE
 ARG RUNTIME_IMAGE
@@ -274,13 +274,16 @@ ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
 WORKDIR /src
 COPY requirements.lock ./
 RUN --mount=type=cache,target=/root/.cache/pip \
-    python -m pip wheel \
+    python -m pip download \
+      --only-binary=:all: \
       --require-hashes \
-      --wheel-dir /wheels \
-      --requirement requirements.lock && \
+      --dest /wheels \
+      --requirement requirements.lock
+RUN --network=none \
     python -m pip install \
       --no-index \
       --find-links=/wheels \
+      --only-binary=:all: \
       --require-hashes \
       --requirement requirements.lock
 
@@ -296,12 +299,14 @@ LABEL org.opencontainers.image.source="https://example.invalid/project" \
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 WORKDIR /app
-RUN --mount=type=bind,from=dependencies,source=/wheels,target=/wheels,ro \
-    --mount=type=bind,source=requirements.lock,target=/tmp/requirements.lock,ro \
+RUN --network=none \
+    --mount=type=bind,from=dependencies,source=/wheels,target=/wheels \
+    --mount=type=bind,source=requirements.lock,target=/tmp/requirements.lock \
     python -m pip install \
       --no-cache-dir \
       --no-index \
       --find-links=/wheels \
+      --only-binary=:all: \
       --require-hashes \
       --requirement /tmp/requirements.lock
 COPY --from=test --chown=65532:65532 /src/src/ /app/src/
@@ -309,26 +314,40 @@ USER 65532:65532
 ENTRYPOINT ["python", "-m", "src.main"]
 ```
 
-Replace the illustrative source label with the canonical repository. CI might invoke it as follows:
+This Dockerfile has no fallback for either base image, so it skips the build check that requires a default for global `FROM` arguments. It keeps the other checks enabled. Supply both reviewed references to the check and the build. Set `BUILDX_BUILDER` to an approved builder with OCI exporter support, such as one using the `docker-container` driver. Replace the illustrative source label with the canonical repository.
 
 ```bash
+set -euo pipefail
+
+if [[ ! ${BUILD_IMAGE:-} =~ @sha256:[a-f0-9]{64}$ ||
+      ! ${RUNTIME_IMAGE:-} =~ @sha256:[a-f0-9]{64}$ ]]; then
+  printf 'Both base images must be supplied with SHA-256 digests\n' >&2
+  exit 64
+fi
+: "${BUILDX_BUILDER:?set BUILDX_BUILDER to a builder with OCI exporter support}"
+
 revision="$(git rev-parse HEAD)"
 source_date_epoch="$(git show -s --format=%ct "$revision")"
 
-docker buildx build --check .
-docker buildx build \
-  --platform linux/amd64 \
-  --build-arg BUILD_IMAGE="$BUILD_IMAGE" \
-  --build-arg RUNTIME_IMAGE="$RUNTIME_IMAGE" \
-  --build-arg SOURCE_REVISION="$revision" \
-  --build-arg SOURCE_DATE_EPOCH="$source_date_epoch" \
+build_arguments=(
+  --builder "$BUILDX_BUILDER"
+  --platform linux/amd64
+  --build-arg "BUILD_IMAGE=$BUILD_IMAGE"
+  --build-arg "RUNTIME_IMAGE=$RUNTIME_IMAGE"
+  --build-arg "SOURCE_REVISION=$revision"
+  --build-arg "SOURCE_DATE_EPOCH=$source_date_epoch"
+)
+
+docker buildx build --check "${build_arguments[@]}" .
+mkdir -p dist
+docker buildx build "${build_arguments[@]}" \
   --provenance=mode=max \
   --sbom=true \
   --output type=oci,dest=dist/application.oci.tar \
   .
 ```
 
-Validate that both image arguments contain approved digest references before calling the builder. An empty global `ARG` can otherwise make failure messages confusing, and an unpinned value defeats the contract.
+The digest syntax check confirms the references are pinned. The release process still decides which repository and digest pairs are approved. The runtime stage reads the wheels through a temporary read-only bind mount. If a dependency must be built from source, build it in a separate controlled job and record the produced wheel's digest before using it in the runtime lock. A source archive's approved hash describes that archive's bytes. A locally built wheel is a separate artifact with its own hash.
 
 ## 18. Complete example: verify a reproducible runtime archive
 
@@ -568,6 +587,79 @@ If digests differ, unpack metadata and locate the first differing object. Do not
 
 Record the comparison as evidence. A one-time local match does not prove every supported platform and builder remains reproducible.
 
+### Practice: isolate a timestamp difference in an OCI image
+
+Use an approved OCI-capable Buildx builder with BuildKit 0.13 or later. Set `BUILDX_BUILDER` to the builder name. The example builds a single-platform `scratch` image containing one file. It varies only the file's modification time and uses a fixed `SOURCE_DATE_EPOCH`. A second comparison enables the OCI exporter's `rewrite-timestamp` option. The exercise exports locally and performs no image push. [BuildKit reproducibility controls](https://github.com/moby/buildkit/blob/master/docs/build-repro.md) · [Docker OCI exporter](https://docs.docker.com/build/exporters/oci-docker/).
+
+Save as `test_image_timestamps.py`:
+
+```python
+import json
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+from tempfile import TemporaryDirectory
+import unittest
+
+
+EPOCH = 1_700_000_000
+
+
+def image_identities(archive: Path) -> tuple[str, str, tuple[str, ...]]:
+    with tarfile.open(archive, "r:") as image:
+        def read_json(name):
+            with image.extractfile(name) as contents:
+                return json.load(contents)
+
+        document = read_json("index.json")
+        while "manifests" in document:
+            descriptor, = document["manifests"]
+            document = read_json("blobs/" + descriptor["digest"].replace(":", "/"))
+        manifest_digest = descriptor["digest"]
+        config_digest = document["config"]["digest"]
+        config = read_json("blobs/" + config_digest.replace(":", "/"))
+        return manifest_digest, config_digest, tuple(config["rootfs"]["diff_ids"])
+
+
+class TimestampTests(unittest.TestCase):
+    def test_fixed_epoch_and_export_rewrite_normalize_file_mtime(self):
+        builder = os.environ.get("BUILDX_BUILDER")
+        self.assertTrue(builder, "Set BUILDX_BUILDER to an approved OCI-capable builder")
+        with TemporaryDirectory(prefix="handbook-image-time-") as directory:
+            workspace = Path(directory)
+            context = workspace / "context"
+            context.mkdir()
+            (context / "Dockerfile").write_text(
+                "FROM scratch\nCOPY payload.txt /payload.txt\n", encoding="utf-8"
+            )
+            payload = context / "payload.txt"
+            payload.write_bytes(b"the same contents\n")
+
+            def build(label: str, seconds: int, rewrite: bool):
+                os.utime(payload, (seconds, seconds))
+                archive = workspace / f"{label}.tar"
+                export = f"type=oci,dest={archive},rewrite-timestamp={str(rewrite).lower()}"
+                subprocess.run(
+                    ["docker", "buildx", "build", "--builder", builder,
+                     "--platform", "linux/amd64", "--no-cache", "--network=none",
+                     "--provenance=false", "--sbom=false",
+                     "--build-arg", f"SOURCE_DATE_EPOCH={EPOCH}",
+                     "--output", export, str(context)],
+                    check=True, timeout=90,
+                )
+                return image_identities(archive)
+
+            raw_a = build("raw-a", EPOCH + 100, False)
+            raw_b = build("raw-b", EPOCH + 200, False)
+            self.assertNotEqual(raw_a[2], raw_b[2], "expected different layer DiffIDs")
+            fixed_a = build("fixed-a", EPOCH + 100, True)
+            fixed_b = build("fixed-b", EPOCH + 200, True)
+            self.assertEqual(fixed_a, fixed_b)
+```
+
+Run `python -m unittest -v test_image_timestamps.py`. The raw builds should differ in the DiffID of the uncompressed layer. With the timestamp rewrite, compare the platform manifest, image configuration, and DiffIDs. The fixture disables provenance and SBOM attachments for this identity comparison. In a release build, retain the required attestations and check their subject and contents separately.
+
 ## Common Misconceptions
 
 - “Pinning a base digest keeps the image secure.” It preserves identity and requires a separate update process.
@@ -639,5 +731,9 @@ A reproducible image still needs distribution names, immutable registry identity
 - [Docker build secrets](https://docs.docker.com/build/building/secrets/)
 - [Docker build cache invalidation](https://docs.docker.com/build/cache/invalidation/)
 - [Docker build checks](https://docs.docker.com/reference/build-checks/)
+- [Docker build check: Default arguments in `FROM`](https://docs.docker.com/reference/build-checks/invalid-default-arg-in-from/)
+- [Docker Buildx: OCI exporter and driver requirements](https://docs.docker.com/build/exporters/oci-docker/)
+- [pip: Download distributions for offline installation](https://pip.pypa.io/en/stable/cli/pip_download/)
+- [pip: Hash-checking mode and built wheel caches](https://pip.pypa.io/en/stable/topics/secure-installs/)
 - [Reproducible Builds: `SOURCE_DATE_EPOCH`](https://reproducible-builds.org/specs/source-date-epoch/)
 - [OCI Image Format Specification](https://github.com/opencontainers/image-spec)
