@@ -276,7 +276,7 @@ Psychological safety is operationally useful. Responders must be able to report 
 
 Use a private side channel only for genuinely sensitive material. Hidden technical decisions fragment the shared picture.
 
-## 16. Hand off state, not just a meeting
+## 16. Hand off state, not just a meeting {#16-hand-off-state-not-just-a-meeting}
 
 Long incidents require rotation. A handoff should transfer:
 
@@ -292,6 +292,25 @@ Long incidents require rotation. A handoff should transfer:
 The outgoing and incoming commanders explicitly acknowledge transfer at a timestamp. The same applies to operations and communications leads.
 
 Do not force an exhausted responder to remain the sole owner because their knowledge was never externalized. Pair early, keep the record current, and prepare the next shift before fatigue dictates it.
+
+### Practice: hand over command with a change still in flight
+
+At 14:38 UTC, cell B has elevated write failures and the outgoing incident commander needs to rotate. A rollback is approved for B only. The deployment controller accepted the request at 14:36 UTC, and Operations has yet to verify the running revision. The additional retry cap expires at 14:50 UTC unless renewed, and the next stakeholder update is due at 14:45 UTC. Reads and cells A and C are within their normal ranges.
+
+Run a tabletop with an outgoing commander, an incoming commander, and a recorder. Prepare a short handoff in the incident record using these fields.
+
+| Field | Expected handoff content |
+| --- | --- |
+| Current impact | Cell B writes are affected. Record the latest error numerator, eligible write denominator, and interval when available. |
+| Active change | One cell-B rollback is in flight. Operations owns checking the running revision, traffic weights, and outcome. |
+| Temporary control | The retry cap expires at 14:50 UTC. Assign its renewal or removal to a responder and set the decision time before expiry. |
+| Held action | Further deployment changes stay held until Operations reconciles the active rollback or the commander authorizes a new action. |
+| Communication | Communications owns the 14:45 UTC update. Report observed impact and the current verification step. |
+| Transfer | The outgoing commander names the incoming commander, who repeats back the active change, expiry, and next decision. The recorder records the acknowledgement and time. |
+
+Introduce a delayed status message after the incoming commander hears that the rollback was approved. They should distinguish the approval from a verified application and verify the runtime state before authorizing another change. If the incoming commander has not acknowledged, keep the previous command assignment visible and escalate coverage through the incident plan. After acknowledgement, announce the transfer in the shared incident record and responder channel.
+
+The handoff succeeds when a third responder can identify the commander, the only active operation, the temporary-control owner, and the next customer-facing update from the record. [Google SRE's incident management guidance](https://sre.google/sre-book/managing-incidents/#clear-live-handoff) describes the explicit acknowledgement and communication of a live transfer.
 
 ## 17. Verify recovery at the user boundary
 
@@ -321,6 +340,22 @@ An incident leaves configuration drift, expanded capacity, disabled features, em
 Resume ordinary deployments deliberately. Confirm that queued changes were rebased on the recovered state, tests and approvals remain valid, and the response channel is no longer the path for routine work.
 
 Revoke temporary privilege and secrets, close vendor access, preserve the incident record, and schedule the learning review while memories and evidence remain available.
+
+### Practice: unwind two mitigations without bringing the incident back
+
+Writes in cell B are healthy again after a rollback. Export workers are paused and a lower retry cap is active. The database recovered enough headroom for a limited export restart. Both controls were introduced during the incident, so removing them together could send more work to the same database than the team has tested.
+
+Run this tabletop with an incident commander and an operations lead. Record one authorized change, one active measurement window, and one owner who can reverse the change. For the rehearsal, permit 10% of normal export concurrency for five minutes while retaining the retry cap.
+
+| During the restart | Evidence to record | Decision |
+| --- | --- | --- |
+| Write error ratio stays below 1%, and oldest pending write stays below 30 seconds | Affected-cell write probes and queue age, with their intervals and eligible population | Hold the trial at its current export share until the window completes |
+| Either bound is breached | A qualifying observation and the running export configuration | Pause the trial workers and confirm recovery at the write boundary |
+| An essential signal is missing or stale | The last valid timestamp and the measurement gap | Hold expansion and restore a trustworthy signal before increasing load |
+
+After the trial, decide separately whether to expand exports and whether the retry cap should remain. Record the actual exported work and completion lag as well as preservation of interactive writes. Verify that pausing the trial is safe for jobs in progress, including what will be retried. The handoff record should include which controls remain active, who can change them, and the next decision time.
+
+[Google SRE's incident response chapter](https://sre.google/workbook/incident-response/) supports a clear line of command and a live record. Its [cascading failure guidance](https://sre.google/sre-book/addressing-cascading-failures/) explains how retries and recovery traffic can overload a service during restoration.
 
 ## 19. Encode controlled incident decisions
 
@@ -665,6 +700,20 @@ It prevents duplicate investigation, contradictory changes, repeated stakeholder
 ## Practical Observation
 
 During the next incident, require every production action to fit on one line before execution: “Because we observe X, owner Y will change Z in scope S; success is A by time T, abort is B, and rollback is C.” If the team cannot complete the sentence, it is not ready to change the system.
+
+### Practice: hand off a paused rollout with a constrained rollback
+
+A rollout paused after a canary saved configurations with an explicit zero retry limit. The canary handles those records correctly. An older worker still treats zero as a missing field. A responder is taking over while the rollout remains paused.
+
+| Put in the handoff | Example entry |
+| --- | --- |
+| Affected scope | Canary cohort A can contain stored zero limits. Further writes of that value are paused |
+| Observed runtime | Candidate readers handled the zero case. The prior binary returned the default in the rehearsal |
+| Known fallback | Use only a previously verified fallback that honors zero in this cohort. Hold the older fallback pending an approved recovery plan for the affected settings |
+| Next check and owner | The incoming rollout owner verifies the active reader revision and a forced failure's retry count before expanding. The configuration owner supplies the affected record scope |
+| User-visible result | The probe sees one initial attempt and zero retries in the enabled scope. A normal probe also preserves the omitted-setting default |
+
+Closing a write control stops future writes through that path. The handoff gives the next responder a separate record of the data already saved. Use [interface compatibility](../system-design/107-interfaces-contracts-and-evolution.md) to choose a supported rollback target and [incident ownership](127-incident-response-and-operational-coordination.md#16-hand-off-state-not-just-a-meeting) to confirm that the incoming owner has the next check.
 
 ## Looking Ahead
 

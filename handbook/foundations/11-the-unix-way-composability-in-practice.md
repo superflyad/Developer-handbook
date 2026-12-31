@@ -638,6 +638,57 @@ composition turns stable interfaces into workflows
 
 Part II moves from this mental model into deliberate command-line practice: navigation, file operations, search, text processing, expansion, job control, package management, shell configuration, and efficient daily workflows.
 
+### Practice: verify the producer before trusting the record
+
+A tool emits a JSON list of work items. A downstream consumer can parse a plausible list even if the tool fails after emitting partial results. This Python 3.11+ fixture separates the process outcome from the content check.
+
+```python
+import json
+import subprocess
+import sys
+
+PRODUCER = """
+import sys
+
+mode = sys.argv[1]
+if mode == "failed":
+    print('["r17"]')
+    print("scan stopped before completion", file=sys.stderr)
+    raise SystemExit(7)
+if mode == "malformed":
+    print("[")
+else:
+    print("[]")
+"""
+
+
+def result_for(mode):
+    run = subprocess.run(
+        [sys.executable, "-c", PRODUCER, mode],
+        capture_output=True, text=True, timeout=5,
+    )
+    if run.returncode:
+        return "producer failed", run.returncode, run.stderr.strip()
+    try:
+        items = json.loads(run.stdout)
+    except json.JSONDecodeError:
+        return "invalid output", run.returncode, None
+    return "accepted", run.returncode, items
+
+
+expected = (
+    ("producer failed", 7, "scan stopped before completion"),
+    ("invalid output", 0, None),
+    ("accepted", 0, []),
+)
+for mode, outcome in zip(("failed", "malformed", "empty"), expected):
+    actual = result_for(mode)
+    assert actual == outcome
+    print(actual)
+```
+
+[Python captures stdout, stderr, and the exit status separately](https://docs.python.org/3.14/library/subprocess.html#subprocess.run). The fixture accepts the empty list as a deliberate successful result. A production consumer should also validate the decoded data shape and decide whether an empty result is permitted before acting. Extend the fixture with a syntactically valid JSON value of the wrong shape and use the [automation testing chapter](../automation/73-testing-linting-and-type-checking-automation.md) to keep each outcome as a separate test.
+
 ## References
 
 - [GNU Grep manual: exit status](https://www.gnu.org/software/grep/manual/html_node/Exit-Status.html)

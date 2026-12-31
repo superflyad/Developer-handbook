@@ -197,6 +197,72 @@ git diff --exit-code main published-demo -- config.txt
 
 In this fixture, `main@{1}` is the entry you just inspected. In a real recovery, use the verified full ID from the reflog. Creating the recovery branch keeps the staged change in place. The example uses a second local branch to model shared history. Its revert restores the same configuration as `main` and keeps the trial commit visible in ancestry, while `recovery/trial` still identifies the trial version.
 
+### Practice: separate a source revert from data recovery
+
+A new reader honors an explicit zero retry limit. During the rollout the writer stores zero in a state file outside Git. Revert the reader change and test what the older code does with the persisted data. The exercise uses Python 3.11+ and Git in temporary directories.
+
+```python
+import json
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+READER = """
+import json
+import sys
+from pathlib import Path
+
+settings = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+selected = settings.get("retry_limit")
+print({expression})
+"""
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    repo = root / "repo"
+    repo.mkdir()
+    hooks = root / "empty-hooks"
+    hooks.mkdir()
+    state = root / "runtime-settings.json"
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Fixture Author",
+             "-c", "user.email=fixture@example.test", "-c", "commit.gpgSign=false",
+             "-c", f"core.hooksPath={hooks}", *args],
+            text=True, timeout=10,
+        ).strip()
+
+    def read_limit():
+        observed = subprocess.check_output(
+            [sys.executable, "reader.py", str(state)], cwd=repo, text=True, timeout=10,
+        )
+        return int(observed)
+
+    def commit_reader(expression, subject):
+        (repo / "reader.py").write_text(READER.format(expression=expression), encoding="utf-8")
+        git("add", "--", "reader.py")
+        git("commit", "--quiet", "-m", subject)
+
+    git("init", "--quiet")
+    commit_reader("selected or 3", "Publish original reader")
+    state.write_text("{}", encoding="utf-8")
+    assert read_limit() == 3
+
+    commit_reader("3 if selected is None else selected", "Honor explicit zero")
+    corrected = git("rev-parse", "HEAD")
+    state.write_text('{"retry_limit": 0}', encoding="utf-8")
+    assert read_limit() == 0
+
+    git("revert", "--no-edit", corrected)
+    assert read_limit() == 3
+    assert json.loads(state.read_text(encoding="utf-8")) == {"retry_limit": 0}
+    print("source reverted, stored value still zero, old reader returned three")
+```
+
+[Git revert records a commit that reverses an earlier patch](https://git-scm.com/docs/git-revert). In this exercise the state is managed outside the commit graph. Before relying on a revert for recovery, run the proposed fallback against data produced by the version already in service. Use the [interface compatibility review](../system-design/107-interfaces-contracts-and-evolution.md) to identify which data must remain readable during rollback.
+
 ## Looking Ahead
 
 The safest correction depends on who has already seen the change. Chapter 34 moves from local commands to review, protected branches, and an explicit publication policy.
