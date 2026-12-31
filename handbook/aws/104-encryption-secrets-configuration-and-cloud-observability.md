@@ -437,10 +437,39 @@ Use synthetic secrets and disposable resources. Do not place real credentials in
 
 ## 25. Build an evidence contract checker
 
-The following standard-library model rejects common lifecycle and evidence gaps:
+This local checker uses secret version IDs and connection outcomes to review rotation. Secrets Manager moves the `AWSCURRENT` label, while each consumer has its own refresh or replacement lifecycle. An ECS task that receives the value at startup must be replaced to pick up an updated value. An old pooled connection can still work even when a newly opened connection fails. [Secrets Manager rotation stages](https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotate-secrets_lambda-functions.html) · [ECS startup secret injection](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/secrets-envvar-secrets-manager.html).
 
 ```python
 from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ConsumerObservation:
+    consumer: str
+    version_id: str
+    fresh_connection_succeeded: bool
+
+
+@dataclass(frozen=True)
+class RotationEvidence:
+    current_version_id: str
+    expected_consumers: frozenset[str]
+    observations: tuple[ConsumerObservation, ...]
+
+    def validate(self) -> None:
+        if not self.current_version_id.strip() or not self.expected_consumers:
+            raise ValueError("rotation needs a current version and named consumers")
+        observed_names = {item.consumer for item in self.observations}
+        if len(observed_names) != len(self.observations):
+            raise ValueError("rotation needs one current observation per consumer")
+        missing = self.expected_consumers - observed_names
+        if missing:
+            raise ValueError(f"rotation lacks consumer observations: {sorted(missing)}")
+        for item in self.observations:
+            if item.version_id != self.current_version_id:
+                raise ValueError(f"{item.consumer} still uses a different secret version")
+            if not item.fresh_connection_succeeded:
+                raise ValueError(f"{item.consumer} has no successful fresh connection")
 
 
 @dataclass(frozen=True)
@@ -450,7 +479,7 @@ class ProtectionContract:
     admin_separate_from_users: bool
     deletion_alarm: bool
     secret_is_runtime_reference: bool
-    rotation_tested: bool
+    rotation: RotationEvidence
     secret_cache_hours: int
     credential_overlap_hours: int
 
@@ -485,8 +514,7 @@ class OperationsContract:
                 raise ValueError("customer managed key requires deletion monitoring")
         if not protection.secret_is_runtime_reference:
             raise ValueError("secret values cannot be embedded in artifacts")
-        if not protection.rotation_tested:
-            raise ValueError("secret rotation requires a tested target workflow")
+        protection.rotation.validate()
         if protection.secret_cache_hours >= protection.credential_overlap_hours:
             raise ValueError("secret cache must expire inside credential overlap")
         if evidence.log_retention_days <= 0 or not evidence.redaction_at_source:
@@ -506,13 +534,24 @@ class OperationsContract:
 Tests make the expected controls executable:
 
 ```python
+from dataclasses import replace
 import unittest
 
-from evidence_contract import EvidenceContract, OperationsContract, ProtectionContract
+from evidence_contract import (
+    ConsumerObservation, EvidenceContract, OperationsContract, ProtectionContract, RotationEvidence,
+)
 
 
 def valid_contract() -> OperationsContract:
-    protection = ProtectionContract(True, True, True, True, True, True, 1, 4)
+    rotation = RotationEvidence(
+        current_version_id="version-next",
+        expected_consumers=frozenset({"api", "worker"}),
+        observations=(
+            ConsumerObservation("api", "version-next", True),
+            ConsumerObservation("worker", "version-next", True),
+        ),
+    )
+    protection = ProtectionContract(True, True, True, True, True, rotation, 1, 4)
     evidence = EvidenceContract(
         90, True, True, "operations", True, True, True, True, "opentelemetry"
     )
@@ -540,6 +579,28 @@ class OperationsContractTests(unittest.TestCase):
         fields = {**contract.protection.__dict__, "secret_cache_hours": 4}
         with self.assertRaisesRegex(ValueError, "inside credential overlap"):
             OperationsContract(ProtectionContract(**fields), contract.evidence).validate()
+
+    def test_current_label_does_not_establish_consumer_refresh(self) -> None:
+        contract = valid_contract()
+        rotation = replace(
+            contract.protection.rotation,
+            observations=(
+                ConsumerObservation("api", "version-next", True),
+                ConsumerObservation("worker", "version-before", True),
+            ),
+        )
+        protection = replace(contract.protection, rotation=rotation)
+        with self.assertRaisesRegex(ValueError, "different secret version"):
+            replace(contract, protection=protection).validate()
+
+    def test_each_consumer_needs_a_fresh_connection(self) -> None:
+        rotation = valid_contract().protection.rotation
+        api, worker = rotation.observations
+        worker = replace(worker, fresh_connection_succeeded=False)
+        with self.assertRaisesRegex(ValueError, "no successful fresh connection"):
+            replace(rotation, observations=(api, worker)).validate()
+        with self.assertRaisesRegex(ValueError, "lacks consumer observations"):
+            replace(rotation, observations=(api,)).validate()
 
     def test_unbounded_metric_dimensions_are_rejected(self) -> None:
         contract = valid_contract()
@@ -569,6 +630,8 @@ Save the blocks as `evidence_contract.py` and `test_evidence_contract.py`, then 
 ```bash
 python -m unittest -v test_evidence_contract.py
 ```
+
+Use `ListSecretVersionIds` to check the version label without reading the value. For a rotation drill, collect evidence from each consumer class that should have refreshed, exercise a fresh connection, and record the verified version ID if the deployment or runtime can establish it. Keep plaintext out of the evidence. When version evidence is unavailable, record the fresh-connection result and keep version adoption open. [Secrets Manager ListSecretVersionIds](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_ListSecretVersionIds.html).
 
 A production checker should inspect authorized read-only inventory for key policies, rotation and deletion state; secret versions and rotation; parameter metadata; AppConfig validators and deployments; log retention and data protection; metrics and alarms; trace collectors; CloudTrail trails or stores and selectors; Config recorders, channels, aggregators and rules; central destinations; and tags. It must not decrypt values, retrieve secret plaintext, rotate credentials, change configuration, set alarm state, or modify evidence systems during validation.
 
