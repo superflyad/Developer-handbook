@@ -52,7 +52,7 @@ An application asks the operating system to open a path. On success, it receives
 process table entry → open-file state → filesystem object
 ```
 
-The reference may retain current offset and access mode. Multiple descriptors or handles can refer to the same object while having different process-local state. Closing the reference releases the process's claim; it does not normally delete the named file.
+On POSIX systems, a file descriptor refers to an **open file description**, which stores state such as the current offset and file status flags. Opening the same regular file twice creates two open file descriptions with independent offsets. Duplicating a descriptor adds another reference to the existing description, so reads through either descriptor can advance the same offset. Closing one descriptor releases that reference.
 
 On Unix-like systems, an open file can remain usable after its last directory name is unlinked; storage is reclaimed only after the final name and open reference disappear. Windows deletion and sharing behavior depends on how handles were opened, but the general lesson remains: a pathname and an active handle are different kinds of reference.
 
@@ -136,7 +136,26 @@ It directs investigation to the failing lookup or lifetime layer and prevents un
 
 ## Practical Observation
 
-Create a disposable file in a temporary directory. Inspect its full path and metadata, open it in a text editor, and rename it using the file manager. Observe whether the editor continues to access the already-open content and whether saving creates, replaces, or follows the renamed object. Do not use a shared or important file for this observation.
+Use Python 3 to read the same file through a duplicated descriptor and a separate open. Predict which byte each read will return.
+
+```python
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "sample.bin"
+    path.write_bytes(b"ABC")
+
+    with path.open("rb", buffering=0) as first, path.open("rb", buffering=0) as separate:
+        with os.fdopen(os.dup(first.fileno()), "rb", buffering=0) as duplicate:
+            print("first read:", first.read(1))
+            print("duplicate read:", duplicate.read(1))
+            print("separate read:", separate.read(1))
+        print("first read after closing duplicate:", first.read(1))
+```
+
+The reads return `A`, `B`, `A`, and `C`. The original and duplicate advance the same offset, while the separate open starts at byte zero. Closing the duplicate leaves the original usable. The reads are unbuffered so Python's read-ahead cannot advance the offset beyond the byte returned to the caller.
 
 ## Looking Ahead
 
@@ -145,5 +164,8 @@ Paths expose a namespace, but the namespace must be attached to storage or anoth
 ## References
 
 - [Linux `path_resolution(7)`](https://man7.org/linux/man-pages/man7/path_resolution.7.html)
+- [Linux `open(2)` and open file descriptions](https://man7.org/linux/man-pages/man2/open.2.html#NOTES)
+- [Linux `dup(2)` and shared offsets](https://man7.org/linux/man-pages/man2/dup.2.html)
 - [Microsoft: Naming Files, Paths, and Namespaces](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
+- [Python `os.dup` and `os.fdopen`](https://docs.python.org/3/library/os.html#file-descriptor-operations)
 - [The Open Group: Pathname Resolution](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap04.html#tag_04_16)
