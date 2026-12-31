@@ -89,6 +89,41 @@ Use ranges when precision is unavailable. State the measurement method and uncer
 
 Keep response duration separate from user-impact duration. A team may continue cleanup after users recover, or users may experience silent data corruption before detection.
 
+### Practice: report user impact when attempts and outcomes differ
+
+During a short write incident, client telemetry records six HTTP attempts for four logical task assignments. All four valid operations started in the affected cohort and have passed their deadlines. Two were retried. Predict how many user journeys missed the deadline when a later durable outcome is available for some, but not all, of the timeouts.
+
+Run the Python 3 fixture. It stores client attempt outcomes and independently reconciled outcomes by operation identity. The example labels late delivery and confirmed failure as missed deadlines.
+
+```python
+attempts = [
+    ("a", "503"), ("a", "200"),
+    ("b", "timeout"), ("b", "202"),
+    ("c", "503"),
+    ("d", "timeout"),
+]
+verified = {
+    "a": "on_time",
+    "b": "late",
+    "c": "terminal_failure",
+}
+
+eligible = {operation for operation, _ in attempts}
+observed = {operation: verified.get(operation, "unknown") for operation in eligible}
+confirmed_misses = sum(state in {"late", "terminal_failure"} for state in observed.values())
+unknown = sum(state == "unknown" for state in observed.values())
+failed_attempts = sum(status in {"503", "timeout"} for _, status in attempts)
+
+assert (failed_attempts, len(attempts)) == (4, 6)
+assert (confirmed_misses, len(eligible), unknown) == (2, 4, 1)
+print(f"Confirmed misses: {confirmed_misses}/{len(eligible)}; unresolved: {unknown}.")
+print(f"Misses could reach {confirmed_misses + unknown}/{len(eligible)}.")
+```
+
+Four failed attempts establish one view of the client experience. By operation, two deadline misses are confirmed and one operation remains unresolved, so the sample's missed-deadline proportion is between 50% and 75%. A `202` receipt can describe accepted work still in progress. A timeout can leave outcome unknown. Record the evidence used to reconcile each operation or publish the practical uncertainty with the impact statement.
+
+For an actual review, source the eligible logical-operation population from declared client or boundary telemetry, including any known attempts that never reached the service. Keep the visible deadline and the evidence cutoff with the count. [Google SRE's postmortem guidance](https://sre.google/workbook/postmortem-culture/) recommends quantifying impact with source evidence. [Chapter 107](../system-design/107-interfaces-contracts-and-evolution.md) explains ambiguous outcomes after timeouts.
+
 ## 6. Reconstruct a fact-based timeline
 
 Build the timeline from machine evidence and contemporaneous incident records. Use one clock and label the source:
