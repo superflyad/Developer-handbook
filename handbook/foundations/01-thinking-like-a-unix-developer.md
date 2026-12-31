@@ -48,17 +48,17 @@ Traditional Unix tools tend to have narrow responsibilities:
 
 Their real power comes from composition rather than individual feature count.
 
+Suppose `logs/` contains text files where the first whitespace-separated field is the severity. To count records with severity `ERROR`:
+
 ```bash
-find . -type f -name '*.log' -exec grep -h 'ERROR' {} + | wc -l
+find logs -type f -name '*.log' -exec awk '$1 == "ERROR"' {} + | wc -l
 ```
 
-Conceptually, this workflow:
+1. `find` discovers regular files under `logs/` whose names end in `.log`.
+2. `-exec ... {} +` supplies their pathnames as file arguments. `awk` reads the files and emits each record whose first field equals `ERROR`.
+3. `wc -l` counts the newlines in those emitted records.
 
-1. discovers regular files whose names end in `.log`,
-2. passes those files to `grep`, which emits matching records,
-3. counts the emitted records.
-
-Piping plain `find` output into `grep` would search the filenames themselves, not the contents of the files. Here, `-exec ... {} +` supplies the discovered paths to `grep` as file arguments, as described in the [GNU findutils manual](https://www.gnu.org/software/findutils/manual/html_node/Multiple-Files.html). The exact command will be refined in later chapters. For now, focus on the architecture: each stage has one responsibility and communicates through a standard interface.
+Notice what crosses each boundary. `find` supplies names as arguments. The pipe carries selected text records on standard output. If a file could not be read, the final count alone gives you no way to tell whether it is complete. [Chapter 9](09-pipes-composing-small-tools.md) explains pipeline status and [Chapter 23](../terminal/23-building-an-efficient-command-line-workflow.md) applies it to a verified report. See [GNU findutils](https://www.gnu.org/software/findutils/manual/html_node/Multiple-Files.html), [POSIX awk](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/awk.html), and [POSIX wc](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/wc.html).
 
 ## 4. Text as an interoperability format
 
@@ -186,7 +186,20 @@ Reusable tools and automated workflows eliminate repeated manual steps, reduce m
 
 ## Practice
 
-Before the next chapter, observe three actions you perform on your computer. For each, ask:
+Try the selection step with four lines you can inspect by eye. Predict which lines will pass before running it in a Unix shell or Git Bash.
+
+```bash
+printf '%s\n' \
+  'INFO startup complete' \
+  'ERROR request expired' \
+  'INFO previous ERROR was resolved' \
+  'ERROR queue full' |
+  awk '$1 == "ERROR"'
+```
+
+The second and fourth lines pass. The third mentions `ERROR`, but its severity field is `INFO`. Run the command again with `| wc -l` at the end. The result should be 2. Then change the two error severities to `INFO` and predict the new count.
+
+Next, observe three actions you perform on your computer. For each, ask:
 
 1. What is the input?
 2. What transformation occurs?
@@ -201,4 +214,6 @@ Do not automate anything yet. The first skill is recognizing the workflow correc
 - [Ritchie and Thompson: The UNIX Time-Sharing System](https://cm-bell-labs.github.io/who/dmr/cacm.html)
 - [GNU Bash Manual: Pipelines](https://www.gnu.org/software/bash/manual/html_node/Pipelines.html)
 - [GNU Findutils Manual: Multiple Files](https://www.gnu.org/software/findutils/manual/html_node/Multiple-Files.html)
+- [POSIX awk](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/awk.html)
+- [POSIX wc](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/wc.html)
 - [GNU Coreutils Manual: `uniq`](https://www.gnu.org/software/coreutils/manual/html_node/uniq-invocation.html)
