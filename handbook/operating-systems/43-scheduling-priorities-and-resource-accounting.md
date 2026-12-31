@@ -169,7 +169,7 @@ measure("sleep", lambda: time.sleep(0.25))
 measure("calculate", lambda: sum(number * number for number in range(2_000_000)))
 ```
 
-The sleep sample takes about a quarter of a second or more, with little CPU time charged to the process. The calculation typically spends a larger share of its elapsed time on CPU. Exact values vary by interpreter, hardware, and contention. In a multithreaded program, use the same measurement scope for comparisons because the process clock includes work from all its threads.
+The sleep sample takes about a quarter of a second or more, with little CPU time charged to the process. The calculation typically spends a larger share of its elapsed time on CPU. Exact values vary by interpreter, hardware, and contention. Short measurements can also differ because the clocks account for time at different resolutions. Repeat with longer intervals before drawing conclusions from small differences. In a multithreaded program, use the same measurement scope for comparisons because the process clock includes work from all its threads.
 
 ## Looking Ahead
 
