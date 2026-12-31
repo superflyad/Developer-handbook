@@ -91,6 +91,50 @@ Tag-based retention can fail when tags move or are absent. Inventory actual task
 
 Keep enough old artifacts to roll back code while maintaining database and event compatibility. Retaining an image whose runtime, certificate, schema, or secret no longer works is not a tested rollback.
 
+### Practice: protect a pull-ready rollback image in ECR
+
+The repository has a deployed digest, a previous digest reserved for immediate rollback, and an older retired digest. An archived image can still appear in image inventory. It becomes pullable only after it is restored. Use the lifecycle preview to see which digests an archive or expiration action would affect. Include the approved index and the platform images used by the deployment in the inventory. [ECR lifecycle evaluation](https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html) · [ECR image archival](https://docs.aws.amazon.com/AmazonECR/latest/userguide/archive-image.html).
+
+```python
+import unittest
+
+
+def rollback_conflicts(preview: dict, pull_ready: set[str]) -> set[str]:
+    if preview.get("status") != "COMPLETE" or preview.get("nextToken"):
+        raise ValueError("need a complete single-page preview for this exercise")
+    affected = set()
+    for row in preview["previewResults"]:
+        action = row["action"]["type"]
+        if action not in {"EXPIRE", "TRANSITION"}:
+            raise ValueError(f"unrecognized lifecycle action: {action}")
+        affected.add(row["imageDigest"])
+    return pull_ready & affected
+
+
+DEPLOYED = "sha256:" + "a" * 64
+ROLLBACK = "sha256:" + "b" * 64
+RETIRED = "sha256:" + "c" * 64
+
+
+class EcrPreviewTests(unittest.TestCase):
+    def test_archival_of_rollback_digest_is_a_conflict(self):
+        sample = {
+            "status": "COMPLETE",
+            "previewResults": [
+                {"imageDigest": ROLLBACK, "action": {"type": "TRANSITION"}},
+                {"imageDigest": RETIRED, "action": {"type": "EXPIRE"}},
+            ],
+        }
+        self.assertEqual(rollback_conflicts(sample, {DEPLOYED, ROLLBACK}), {ROLLBACK})
+
+    def test_a_partial_preview_cannot_establish_safety(self):
+        sample = {"status": "COMPLETE", "nextToken": "another-page", "previewResults": []}
+        with self.assertRaisesRegex(ValueError, "complete single-page preview"):
+            rollback_conflicts(sample, {DEPLOYED, ROLLBACK})
+```
+
+Save as `test_ecr_preview.py` and run `python -m unittest -v test_ecr_preview.py`. The fixture checks actions for one repository. In a real review, collect every page, confirm the repository and Region, and join the preview to current deployment references and rollback requirements. After any policy change, verify pull-readiness from a clean approved runtime in the recovery environment. [GetLifecyclePolicyPreview](https://docs.aws.amazon.com/AmazonECR/latest/APIReference/API_GetLifecyclePolicyPreview.html) · [Lifecycle action values](https://docs.aws.amazon.com/AmazonECR/latest/APIReference/API_LifecyclePolicyRuleAction.html).
+
 ## 6. An ECS task definition is a versioned workload blueprint
 
 An ECS task definition describes one or more containers that should be placed together. It includes image, command, CPU and memory, ports, environment, secrets, logging, health, volumes, network mode, compatibility, task role, and task execution role. Registering a change creates a new numbered revision.
@@ -298,10 +342,18 @@ Keep a read-only diagnostic path for task definition, events, stopped tasks, Pod
 
 ## 23. Build a container-platform contract checker
 
-This standard-library model catches artifact, capacity, identity, rollout, and ownership gaps:
+This local checker compares an approved workload role, the platform role, and a caller identity observed inside the application. ECS distinguishes the task role from the execution role used by the agent. For EKS, choose a credential provider compatible with the compute type. For example, EKS Pod Identity supports Linux EC2 worker nodes, and a Fargate Pod uses IRSA for application access to AWS services. [ECS task roles](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html) · [EKS Pod Identity restrictions](https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html) · [EKS Fargate Pod execution role](https://docs.aws.amazon.com/eks/latest/userguide/pod-execution-role.html).
 
 ```python
 from dataclasses import dataclass
+
+
+WORKLOAD_PROVIDERS = {
+    "ecs-ec2": {"ecs-task-role"},
+    "ecs-fargate": {"ecs-task-role"},
+    "eks-linux-ec2": {"pod-identity", "irsa"},
+    "eks-fargate": {"irsa"},
+}
 
 
 @dataclass(frozen=True)
@@ -322,8 +374,10 @@ class WorkloadContract:
     graceful_shutdown_seconds: int
     maximum_request_seconds: int
     secret_references_only: bool
-    workload_identity: bool
-    separate_startup_identity: bool
+    workload_role_id: str
+    platform_role_id: str
+    observed_caller_role_id: str
+    credential_provider: str
     resource_budget_declared: bool
     upgrade_owner: str
 
@@ -350,11 +404,16 @@ class ContainerContract:
             raise ValueError("shutdown grace must exceed in-flight work")
         if not workload.secret_references_only:
             raise ValueError("secrets must be references, not manifest values")
-        if not workload.workload_identity:
-            raise ValueError("application requires workload-scoped identity")
-        if workload.platform.startswith("ecs") and not workload.separate_startup_identity:
-            raise ValueError("ECS requires separate task and execution roles")
-        if workload.platform == "eks" and not workload.resource_budget_declared:
+        supported = WORKLOAD_PROVIDERS.get(workload.platform)
+        if supported is None or workload.credential_provider not in supported:
+            raise ValueError("credential provider is incompatible with the workload platform")
+        if not workload.workload_role_id.strip() or not workload.platform_role_id.strip():
+            raise ValueError("workload and platform role identities must be explicit")
+        if workload.workload_role_id == workload.platform_role_id:
+            raise ValueError("workload and platform roles must be separate")
+        if workload.observed_caller_role_id != workload.workload_role_id:
+            raise ValueError("application caller differs from the approved workload role")
+        if workload.platform.startswith("eks-") and not workload.resource_budget_declared:
             raise ValueError("EKS Pods require an explicit resource budget")
         if not workload.upgrade_owner.strip():
             raise ValueError("platform and add-ons require an upgrade owner")
@@ -363,6 +422,7 @@ class ContainerContract:
 The tests express the review policy:
 
 ```python
+from dataclasses import replace
 import unittest
 
 from container_contract import ContainerContract, ImageContract, WorkloadContract
@@ -370,8 +430,24 @@ from container_contract import ContainerContract, ImageContract, WorkloadContrac
 
 def valid_contract(platform: str = "ecs-fargate") -> ContainerContract:
     image = ImageContract(True, True, True, True)
+    providers = {
+        "ecs-fargate": "ecs-task-role", "eks-linux-ec2": "pod-identity", "eks-fargate": "irsa"
+    }
     workload = WorkloadContract(
-        platform, 3, 3, True, True, 45, 20, True, True, True, True, "platform"
+        platform=platform,
+        replicas=3,
+        availability_zones=3,
+        health_check=True,
+        rollback_enabled=True,
+        graceful_shutdown_seconds=45,
+        maximum_request_seconds=20,
+        secret_references_only=True,
+        workload_role_id="example-orders-role",
+        platform_role_id="example-platform-role",
+        observed_caller_role_id="example-orders-role",
+        credential_provider=providers[platform],
+        resource_budget_declared=True,
+        upgrade_owner="platform",
     )
     return ContainerContract(image, workload)
 
@@ -388,35 +464,43 @@ class ContainerContractTests(unittest.TestCase):
 
     def test_single_zone_service_is_rejected(self) -> None:
         contract = valid_contract()
-        workload = WorkloadContract(
-            "ecs-fargate", 3, 1, True, True, 45, 20, True, True, True, True, "platform"
-        )
         with self.assertRaisesRegex(ValueError, "across zones"):
-            ContainerContract(contract.image, workload).validate()
+            replace(contract, workload=replace(contract.workload, availability_zones=1)).validate()
 
     def test_short_shutdown_grace_is_rejected(self) -> None:
         contract = valid_contract()
-        fields = {**contract.workload.__dict__, "graceful_shutdown_seconds": 20}
         with self.assertRaisesRegex(ValueError, "in-flight work"):
-            ContainerContract(contract.image, WorkloadContract(**fields)).validate()
+            replace(contract, workload=replace(contract.workload, graceful_shutdown_seconds=20)).validate()
 
     def test_shared_ecs_role_is_rejected(self) -> None:
         contract = valid_contract()
-        fields = {**contract.workload.__dict__, "separate_startup_identity": False}
-        with self.assertRaisesRegex(ValueError, "task and execution roles"):
-            ContainerContract(contract.image, WorkloadContract(**fields)).validate()
+        workload = replace(contract.workload, workload_role_id=contract.workload.platform_role_id)
+        with self.assertRaisesRegex(ValueError, "roles must be separate"):
+            replace(contract, workload=workload).validate()
+
+    def test_observed_platform_identity_cannot_pass_the_workload_check(self) -> None:
+        contract = valid_contract("eks-linux-ec2")
+        workload = replace(contract.workload, observed_caller_role_id=contract.workload.platform_role_id)
+        with self.assertRaisesRegex(ValueError, "application caller differs"):
+            replace(contract, workload=workload).validate()
+
+    def test_eks_fargate_uses_irsa_in_this_model(self) -> None:
+        contract = valid_contract("eks-fargate")
+        contract.validate()
+        workload = replace(contract.workload, credential_provider="pod-identity")
+        with self.assertRaisesRegex(ValueError, "credential provider is incompatible"):
+            replace(contract, workload=workload).validate()
 
     def test_eks_without_resource_budget_is_rejected(self) -> None:
-        contract = valid_contract("eks")
-        fields = {**contract.workload.__dict__, "resource_budget_declared": False}
+        contract = valid_contract("eks-linux-ec2")
+        workload = replace(contract.workload, resource_budget_declared=False)
         with self.assertRaisesRegex(ValueError, "resource budget"):
-            ContainerContract(contract.image, WorkloadContract(**fields)).validate()
+            replace(contract, workload=workload).validate()
 
     def test_missing_upgrade_owner_is_rejected(self) -> None:
-        contract = valid_contract("eks")
-        fields = {**contract.workload.__dict__, "upgrade_owner": ""}
+        contract = valid_contract("eks-linux-ec2")
         with self.assertRaisesRegex(ValueError, "upgrade owner"):
-            ContainerContract(contract.image, WorkloadContract(**fields)).validate()
+            replace(contract, workload=replace(contract.workload, upgrade_owner="")).validate()
 
 
 if __name__ == "__main__":
@@ -428,6 +512,8 @@ Save the blocks as `container_contract.py` and `test_container_contract.py`, the
 ```bash
 python -m unittest -v test_container_contract.py
 ```
+
+The fixture uses synthetic role IDs. For a real observation, ask the application to call `GetCallerIdentity` using its normal SDK credentials, and match the role in the response to the IAM inventory for the approved workload. Record the workload and session identity without printing its credentials. Include a separate permissions check for the exact application action and resource. [AWS STS GetCallerIdentity](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html).
 
 A production checker should inspect authorized read-only inventory for repository mutation, scanning, lifecycle and policy; deployed digests; task definitions or manifests; roles; resources; capacity providers; networks; load balancers; health; scaling; deployments; EKS versions, nodes and add-ons; logs; alarms; and tags. It must not pull untrusted images, start tasks, change desired count, roll deployments, drain nodes, or modify cluster resources during validation.
 
