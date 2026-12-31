@@ -48,7 +48,7 @@ Traditional Unix mode bits classify access for the object's owner, owning group,
 
 Directory write without search is unusual and limited; file write permission is not required to unlink a name when the parent directory policy permits it. Sticky directories add ownership restrictions to entry removal. Set-user-ID, set-group-ID, and sticky bits have context-dependent semantics.
 
-The creation mode is filtered by a process's `umask`, but default ACLs and application calls can also influence results. A umask is not retroactive and is not a complete authorization policy.
+On Linux, creation in a directory without a default ACL applies the process's `umask` to the requested mode. When the directory has a default ACL, Linux derives the child's access ACL from it and limits the permissions to those allowed by the requested mode. Use the parent ACL and requested mode together when a new file's permissions look unexpected.
 
 ## 4. POSIX-style ACLs add named entries
 
@@ -67,7 +67,7 @@ Avoid adding explicit deny entries unless policy requires them and their precede
 
 A Windows process or thread operates with an access token containing a user SID, group SIDs and attributes, privileges, integrity information, and other context. Securable objects have security descriptors. A discretionary access control list (DACL) contains access-control entries (ACEs) that allow or deny specific rights to trustees.
 
-For a requested access mask, Windows evaluates applicable ACEs against token SIDs according to canonical ordering and access-check rules. A **null DACL** grants broad access, while an **empty DACL** grants none; they are not the same. Object ownership grants authority to manage policy under defined rules but does not mean every access request automatically succeeds.
+For a requested access mask, Windows evaluates applicable ACEs in their stored order against the SIDs in the requester's token. A **null DACL** grants access at the discretionary check, while an **empty DACL** grants no rights through ACEs. Object ownership grants authority to manage policy under defined rules. Other checks can still affect the requested operation.
 
 Read-only PowerShell inspection:
 
@@ -82,7 +82,7 @@ The shell pipeline is PowerShell syntax. Redact output before sharing because to
 
 Windows child objects can inherit ACEs from containers, with flags controlling propagation and object type. Breaking inheritance can copy or remove inherited entries depending on the tool and chosen action. Moving an object within or across volumes can produce different inheritance outcomes.
 
-Unix default ACLs can generate access ACLs for newly created children, while ordinary mode and umask still participate. Existing descendants are not necessarily rewritten when a parent default changes.
+On Linux, a default ACL affects children created under the directory. Changing it leaves existing child ACLs in place. Inspect a representative file's own access ACL when investigating an inheritance change.
 
 Treat inheritance as a rule for producing child policy, not a magical live pointer to the parent. Before changing a parent recursively, sample representative descendants, identify explicit exceptions, and define rollback.
 
@@ -169,7 +169,26 @@ It fixes the responsible policy once and avoids repeated denials or overbroad ac
 
 ## Practical Observation
 
-Choose a disposable directory you own. Record your effective identity, parent traversal permissions, object owner, mode or DACL, and inheritance state. Explain which rule permits you to create and delete a test file. Do not elevate, alter system ACLs, or test another user's private data.
+Choose a disposable directory you own and identify the requesting identity, parent traversal permissions, and ACL. On Windows with the temporary directory on NTFS, this exercise inspects the parent and a newly created child. It reads and deletes only the practice file.
+
+```powershell
+whoami /user
+$file = New-TemporaryFile -ErrorAction Stop
+try {
+    $parentAcl = Get-Acl -LiteralPath $file.DirectoryName -ErrorAction Stop
+    $fileAcl = Get-Acl -LiteralPath $file.FullName -ErrorAction Stop
+    $parentAcl.Access | Format-Table IdentityReference, FileSystemRights, InheritanceFlags, AccessControlType
+    $fileAcl | Format-List Owner, AreAccessRulesProtected
+    $fileAcl.Access | Format-Table IdentityReference, FileSystemRights, IsInherited, AccessControlType
+
+    Set-Content -LiteralPath $file.FullName -Value 'practice' -ErrorAction Stop
+    Get-Content -LiteralPath $file.FullName -ErrorAction Stop
+} finally {
+    Remove-Item -LiteralPath $file.FullName -ErrorAction Stop
+}
+```
+
+Compare an inheritable parent entry with an entry marked `IsInherited` on the file. Separate the evidence for reading the file from the evidence for deleting it. Windows can authorize deletion through the file's delete right or the parent directory's delete-child right, subject to other applicable rules. The successful operations establish what this requester could do. Identifying the matching ACE takes the full token and requested rights into account.
 
 ## Looking Ahead
 
@@ -179,6 +198,9 @@ Chapter 49 integrates the storage, process, memory, service, and authorization l
 
 - [Linux `credentials(7)`](https://man7.org/linux/man-pages/man7/credentials.7.html)
 - [Linux `acl(5)`](https://man7.org/linux/man-pages/man5/acl.5.html)
+- [Linux `umask(2)` and default ACLs](https://man7.org/linux/man-pages/man2/umask.2.html)
 - [Microsoft: How DACLs Control Access](https://learn.microsoft.com/en-us/windows/win32/secauthz/how-dacls-control-access-to-an-object)
 - [Microsoft: Access Tokens](https://learn.microsoft.com/en-us/windows/win32/secauthz/access-tokens)
+- [Microsoft: DeleteFileW access requirements](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilew#remarks)
+- [Microsoft PowerShell: `Get-Acl`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-acl)
 - [Apple: System Integrity Protection](https://support.apple.com/guide/security/system-integrity-protection-secb7ea06b49/web)
