@@ -27,7 +27,7 @@ Schedulers are preemptive: the operating system can stop one runnable thread and
 wall time ≈ running + runnable wait + blocked wait + scheduling and measurement effects
 ```
 
-If a task takes ten seconds of wall time but only 100 milliseconds of CPU time, it mostly waited. If it consumes nearly ten CPU-seconds on one core over ten wall-seconds, it is CPU-intensive. On multicore systems, aggregate CPU time can exceed wall time because threads run simultaneously.
+If one thread takes ten seconds of elapsed time and records only 100 milliseconds of CPU time, it spent most of the interval off CPU. The clocks alone cannot distinguish a blocked thread from one waiting in the run queue. Thread state or a trace can help identify the cause. Across multiple threads, aggregate CPU time can exceed elapsed time because threads can run simultaneously.
 
 Use the shell or operating-system measurement tools against a known command:
 
@@ -40,7 +40,7 @@ Measure-Command { command arguments }
 Get-Process -Id PID | Select-Object CPU, StartTime
 ```
 
-PowerShell `Measure-Command` reports elapsed duration, not detailed CPU accounting. Match the tool to the question.
+PowerShell `Measure-Command` reports elapsed duration. The `CPU` value from `Get-Process` is cumulative. To measure an interval, subtract the earlier value from the later value for the same process instance, using its start time to confirm identity. A gain of two CPU-seconds in one elapsed second means the process used an average of two logical processors' worth of CPU time over that interval.
 
 ## 3. Utilization needs a denominator
 
@@ -71,7 +71,7 @@ Unix nice values influence normal scheduling priority; a larger nice value conve
 
 Windows combines process priority class and thread priority to calculate scheduling priority, with dynamic behavior for responsiveness. Microsoft explicitly warns that high and real-time priorities can starve system work, including input and disk flushing.
 
-Priority changes can make the system less stable and can hide the actual bottleneck. Raising a consumer above the producer it waits on can create priority inversion. Prefer fixing blocking, bounding work, or isolating workloads. Change priority only with an explicit latency objective, a narrow scope, measurement, and rollback.
+In a priority inversion, a high-priority thread waits for a resource held by a lower-priority thread. Intermediate-priority runnable work can delay the owner and prolong the wait. On platforms with priority-inheriting locks, the owner can temporarily run at the waiter's higher priority. Inspect the blocker, the resource owner, and the competing runnable work before tuning priority.
 
 ## 6. Affinity is a constraint, not a speed switch
 
@@ -150,7 +150,26 @@ It prevents capacity purchases and risky priority changes that cannot improve th
 
 ## Practical Observation
 
-Run one harmless CPU-oriented command and one command that waits briefly, then compare elapsed and CPU time with native tools. Record processor count and measurement interval. Do not change system priority, affinity, or limits for this observation.
+Use Python 3 to compare elapsed time and process CPU time for two short operations. Predict which will consume more CPU time before running the sample.
+
+```python
+import time
+
+
+def measure(label, operation):
+    started = time.perf_counter()
+    cpu_before = time.process_time()
+    operation()
+    cpu_seconds = time.process_time() - cpu_before
+    elapsed = time.perf_counter() - started
+    print(f"{label}: {elapsed:.4f}s elapsed, {cpu_seconds:.4f}s process CPU")
+
+
+measure("sleep", lambda: time.sleep(0.25))
+measure("calculate", lambda: sum(number * number for number in range(2_000_000)))
+```
+
+The sleep sample takes about a quarter of a second or more, with little CPU time charged to the process. The calculation typically spends a larger share of its elapsed time on CPU. Exact values vary by interpreter, hardware, and contention. Short measurements can also differ because the clocks account for time at different resolutions. Repeat with longer intervals before drawing conclusions from small differences. In a multithreaded program, use the same measurement scope for comparisons because the process clock includes work from all its threads.
 
 ## Looking Ahead
 
@@ -161,4 +180,6 @@ The scheduler decides when threads run; virtual memory determines what address s
 - [Linux `sched(7)`](https://man7.org/linux/man-pages/man7/sched.7.html)
 - [Linux `/proc/loadavg`](https://docs.kernel.org/filesystems/proc.html#loadavg)
 - [Linux Pressure Stall Information](https://docs.kernel.org/accounting/psi.html)
+- [Linux kernel: Priority inversion and inheritance](https://docs.kernel.org/locking/rt-mutex-design.html)
 - [Microsoft: Scheduling Priorities](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities)
+- [Python: Performance and process clocks](https://docs.python.org/3/library/time.html#time.perf_counter)

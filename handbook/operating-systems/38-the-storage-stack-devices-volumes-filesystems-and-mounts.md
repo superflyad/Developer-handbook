@@ -36,38 +36,42 @@ Linux and macOS attach filesystems at directories. The path `/home` or `/Volumes
 On Linux, read-only inspection can begin with:
 
 ```bash
-findmnt -T /path/to/inspect
+findmnt --target /path/to/inspect --output TARGET,SOURCE,FSTYPE,OPTIONS,MAJ:MIN
 df -hT /path/to/inspect
-lsblk -o NAME,TYPE,FSTYPE,SIZE,MOUNTPOINTS
+lsblk -o NAME,MAJ:MIN,TYPE,FSTYPE,SIZE,MOUNTPOINTS
 ```
 
-`findmnt -T` maps a path to a mount; `df` reports allocation for the containing mounted filesystem; `lsblk` describes block-device relationships. Their sources may be virtual, encrypted, or network-backed, so do not assume the first device-like name is physical hardware.
+`findmnt -T` maps a path to its containing mount. Use its target, source, and filesystem type to identify the mount before interpreting `df` capacity. For a mount with a local block device, look for matching major and minor device numbers in `lsblk`. If there is no matching row, follow the reported source and filesystem type. A remote share, overlay, or memory filesystem may have no corresponding block device.
 
 On macOS, useful read-only views include:
 
 ```bash
 df -h /path/to/inspect
 mount
-diskutil info /path/to/inspect
 diskutil list
 ```
 
-Modern APFS commonly groups volumes inside a container with shared free space. A visible APFS volume is therefore not necessarily a fixed partition-sized slice. macOS system and data volumes can also be presented as one coherent user-visible hierarchy.
+For a local disk volume, pass the device identifier or mount point from the earlier output to `diskutil info`. For example, `diskutil info /` describes the volume mounted at the root. APFS volumes in the same container share its free space, and macOS can present separate system and data volumes in one visible hierarchy.
 
 ## 4. Windows separates volumes, letters, and physical disks
 
 Windows volumes may receive drive letters such as `C:`, be mounted into NTFS directories, or be addressed through volume GUID paths. A physical disk can contain several partitions and volumes; a volume can exist without a drive letter. UNC paths such as `\\server\share` name network shares, not local volumes.
 
-PowerShell can inspect the relationships without changing them:
+Use an existing local file to find its volume. From a handbook checkout, this read-only example looks up `README.md`.
 
 ```powershell
-Get-Volume
-Get-Partition
-Get-Disk
-Get-PSDrive -PSProvider FileSystem
+$file = (Get-Item -LiteralPath README.md -ErrorAction Stop).FullName
+$volume = Get-Volume -FilePath $file -ErrorAction Stop
+$volume | Format-List DriveLetter, FileSystem, Size, SizeRemaining
+
+$partition = Get-Partition -Volume $volume -ErrorAction Stop
+if ($partition) {
+    $partition | Format-List DiskNumber, PartitionNumber, Type
+    Get-Disk -Number $partition.DiskNumber | Format-List Number, BusType, PartitionStyle
+}
 ```
 
-Correlate stable identifiers, sizes, filesystem types, and partition-to-disk relationships. `Get-PSDrive` also reports PowerShell's filesystem views; it is not a substitute for the storage cmdlets. A drive letter is a namespace assignment that can be changed, not an intrinsic property of a device.
+This last lookup applies when the storage provider exposes a partition and disk. Match the partition's `DiskNumber` to the disk's `Number`. `Get-PSDrive -PSProvider FileSystem` reports PowerShell's view, which can include mappings to network shares. Trace a share through its UNC path and server before drawing conclusions about the storage behind it.
 
 ## 5. A mount point can hide prior directory contents
 
@@ -157,5 +161,9 @@ The storage stack identifies where a filesystem lives. Chapter 39 examines how s
 ## References
 
 - [Linux `findmnt(8)`](https://man7.org/linux/man-pages/man8/findmnt.8.html)
+- [Linux `lsblk(8)`](https://man7.org/linux/man-pages/man8/lsblk.8.html)
 - [Microsoft: Windows Storage Management](https://learn.microsoft.com/en-us/windows-server/storage/storage)
+- [Microsoft: Get-Volume](https://learn.microsoft.com/en-us/powershell/module/storage/get-volume)
+- [Microsoft: Get-Partition](https://learn.microsoft.com/en-us/powershell/module/storage/get-partition)
 - [Apple: Intro to Disk Utility](https://support.apple.com/guide/disk-utility/intro-to-disk-utility-dskutl1029/mac)
+- [Apple: APFS volumes and shared capacity](https://support.apple.com/guide/disk-utility/add-delete-or-erase-apfs-volumes-dskua9e6a110/mac)
