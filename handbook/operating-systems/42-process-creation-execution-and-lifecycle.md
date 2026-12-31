@@ -73,13 +73,13 @@ On Unix-like systems, a process's current directory can keep a mounted filesyste
 
 A process terminates normally by returning or calling an exit operation, or abnormally because of a signal, exception, or forced termination. The parent or process manager can wait for completion and collect status.
 
-On POSIX systems, shell-visible exit status is conventionally limited and encodes normal or signaled termination through wait APIs. Zero conventionally means success, but applications define their own nonzero meanings. On Windows, a process has a 32-bit exit code retrievable through process APIs; command interpreters and tools may present it differently.
+POSIX wait APIs distinguish normal exit from termination by a signal. Shells and libraries present that information in their own forms. For example, Bash commonly reports signal termination as 128 plus the signal number, while Python's `subprocess` returns the negative signal number on POSIX. Zero conventionally means success, and programs define their own nonzero exit codes. On Windows, process APIs expose a 32-bit exit code, which launchers may display differently.
 
 Do not log only “command failed.” Preserve the executable, argument boundaries with secrets redacted, working directory, start failure versus runtime failure, exit or termination cause, and relevant standard error.
 
 ## 7. Zombies, orphans, and retained process objects
 
-On Unix-like systems, an exited child retains a small status record until its parent waits for it; this is a **zombie**. It consumes a process-table entry, not its former working memory. If the parent exits, another system process adopts or otherwise manages the orphan according to platform rules. A persistent zombie leak indicates broken child-reaping logic.
+On Unix-like systems, an exited child whose status still needs to be collected is a **zombie**. It occupies a process-table entry until a wait or another configured reaping policy removes it. Its former address space has been released. If the parent exits, another process adopts or manages the orphan according to platform rules. A persistent zombie leak points to a problem in child-reaping logic.
 
 Windows process objects remain while references such as handles exist. Closing every process and thread handle is resource cleanup, even though the process already terminated. In both models, exit and final object reclamation are distinct events.
 
@@ -152,7 +152,54 @@ It prevents environment-dependent failures, leaked resources, and retries that d
 
 ## Practical Observation
 
-Start a harmless short-lived command from a shell and inspect the shell's PID, the child's PID and parent, inherited working directory, and exit status. Repeat from an IDE or another launcher and compare context. Do not terminate unrelated processes or expose environment values that may contain secrets.
+Run this Python 3 exercise to compare an executable that starts and reports failure with an executable that cannot start. The wrapper supplies a working directory and the environment required by the practice child.
+
+```python
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+worker = """
+import os
+from pathlib import Path
+import sys
+
+print("child PID:", os.getpid())
+print("mode:", os.environ["HANDBOOK_MODE"])
+print("relative file:", Path("settings.txt").read_text(encoding="utf-8"))
+print("practice worker reported a failure", file=sys.stderr)
+sys.exit(7)
+"""
+
+environment = {"HANDBOOK_MODE": "practice"}
+if os.name == "nt":
+    environment["SystemRoot"] = os.environ["SystemRoot"]
+    environment["SystemDrive"] = os.environ["SystemDrive"]
+
+with TemporaryDirectory() as folder:
+    work = Path(folder)
+    (work / "settings.txt").write_text("sample settings", encoding="utf-8")
+    completed = subprocess.run(
+        [sys.executable, "-I", "-c", worker],
+        cwd=work,
+        env=environment,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=10,
+    )
+    print(completed.stdout, end="")
+    print("stderr:", completed.stderr.strip())
+    print("child exit code:", completed.returncode)
+
+    try:
+        subprocess.run([str(work / "absent-program")], cwd=work, timeout=10)
+    except FileNotFoundError:
+        print("launch failed: executable absent")
+```
+
+The first launch reads the relative file from the supplied directory and reports the supplied mode. Its result contains both the diagnostic and exit code 7. The second launch raises an exception before an executable starts, so there is no child exit code to interpret. Use separate log fields for these outcomes when debugging a launcher.
 
 ## Looking Ahead
 
@@ -163,5 +210,7 @@ Once processes and threads are runnable, the scheduler decides when they receive
 - [Linux `fork(2)`](https://man7.org/linux/man-pages/man2/fork.2.html)
 - [Linux `execve(2)`](https://man7.org/linux/man-pages/man2/execve.2.html)
 - [Linux `wait(2)`](https://man7.org/linux/man-pages/man2/wait.2.html)
+- [GNU Bash: Exit Status](https://www.gnu.org/software/bash/manual/html_node/Exit-Status.html)
 - [Microsoft: Process Handles and Identifiers](https://learn.microsoft.com/en-us/windows/win32/procthread/process-handles-and-identifiers)
 - [Microsoft: Inheritance](https://learn.microsoft.com/en-us/windows/win32/procthread/inheritance)
+- [Python: Subprocess management](https://docs.python.org/3/library/subprocess.html)

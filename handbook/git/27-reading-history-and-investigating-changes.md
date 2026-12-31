@@ -75,7 +75,7 @@ git log --oneline main..topic
 
 This answers what `topic` has that `main` does not. `A...B` in `git log` selects the symmetric difference: commits reachable from either side but not both.
 
-Be careful: three-dot syntax for `git diff A...B` has different comparison behavior. It commonly compares the merge base of `A` and `B` with `B`, showing the topic-side change. The same punctuation has different command-specific meanings; inspect the manual rather than memorizing a slogan.
+Be careful: three-dot syntax for `git diff A...B` has different comparison behavior. When the endpoints have a common ancestor, `git diff A...B` compares the tree at their merge base with the tree at `B`. See [git diff](https://git-scm.com/docs/git-diff). The same punctuation has different command-specific meanings; inspect the manual rather than memorizing a slogan.
 
 ## 6. Limit the search without hiding context
 
@@ -91,19 +91,19 @@ For a behavior spanning multiple files, a single-path log can miss important cha
 
 ## 7. Search changes by content, not just filenames
 
-`-S` searches for commits where the count of a specified string changes:
+`-S` selects changes that increase or decrease the number of occurrences of a string in a compared file.
 
 ```bash
 git log -S'legacyMode' --oneline -- src
 ```
 
-`-G` searches for patch lines matching a regular expression:
+`-G` selects changes with an added or removed line matching a regular expression.
 
 ```bash
 git log -G'legacyMode|compatMode' --oneline -- src
 ```
 
-These are different predicates. A refactor that moves a string without changing its count may not appear under `-S` the way you expect. Inspect candidate diffs after selection.
+If a line containing the string is edited while the file retains the same number of occurrences, `-S` can omit the change and `-G` can still select it. Inspect candidate diffs after selection. See [git log](https://git-scm.com/docs/git-log).
 
 ## 8. `blame` names a last recorded line change
 
@@ -145,7 +145,7 @@ Bisect temporarily changes the checkout and records bisect state. Start with a c
 
 Bisect assumes a meaningful predicate. If the result depends on network outages, unstated environment variables, generated files, or changing external services, the search can point to a misleading commit.
 
-Prefer a deterministic test with explicit setup. If old commits require different dependencies or build steps, document that and distinguish “cannot test” from “bad.”
+Prefer a deterministic test with explicit setup. With `git bisect run`, a test status of 0 marks the commit good and 125 skips it. Other ordinary nonzero statuses from 1 through 127 mark it bad, so map an unavailable fixture or broken test dependency explicitly. Statuses above 127 abort the automated run. See [git bisect](https://git-scm.com/docs/git-bisect).
 
 Finding the first commit where the test fails identifies an introduction point under the test's assumptions, not necessarily the root design error.
 
@@ -230,7 +230,59 @@ Scoped history queries and bisect reduce manual search through large commit rang
 
 ## Practical Observation
 
-In a disposable repository, make three commits to one file: a working version, a regression, and an unrelated documentation change. Use `git log --oneline`, `git diff` between the first and last commits, and `git bisect` with a reproducible test to identify the regression. Finish with `git bisect reset` and verify your original checkout is restored.
+Run the following Bash exercise in a disposable repository. It gives a repeatable test one behavioral regression and two unrelated documentation commits to search through.
+
+```bash
+(
+  set -eu
+  practice=$(mktemp -d)
+  printf 'practice=%s\n' "$practice"
+  cd -- "$practice"
+
+  git init -q demo
+  cd demo
+  git config user.name 'Practice Author'
+  git config user.email 'practice@example.invalid'
+
+  printf '%s\n' 'mode=ready' > mode.txt
+  git add -- mode.txt
+  git commit -qm 'Start in ready mode'
+  good=$(git rev-parse HEAD)
+
+  printf '%s\n' 'Service configuration' > README.md
+  git add -- README.md
+  git commit -qm 'Document the configuration file'
+
+  printf '%s\n' 'mode=paused' > mode.txt
+  git add -- mode.txt
+  git commit -qm 'Change default mode'
+  regression=$(git rev-parse HEAD)
+
+  printf '%s\n' 'Mode is set at startup' >> README.md
+  git add -- README.md
+  git commit -qm 'Explain when mode is read'
+  original=$(git rev-parse HEAD)
+
+  git log --oneline
+  git diff "$good" "$original" -- mode.txt
+  git bisect start "$original" "$good"
+  git bisect run sh -c '
+    status=0
+    grep -Fx -e "mode=ready" -- mode.txt >/dev/null || status=$?
+    case $status in
+      0|1) exit "$status" ;;
+      *) exit 125 ;;
+    esac
+  '
+
+  first_bad=$(git rev-parse refs/bisect/bad)
+  git bisect reset
+  test "$first_bad" = "$regression"
+  test "$(git rev-parse HEAD)" = "$original"
+)
+```
+
+`grep` returns 0 for the expected line and 1 for no match. The script maps a read error to 125 so bisect skips that revision. The first bad commit should be `Change default mode`, and `git bisect reset` should return to `Explain when mode is read`. If you stop the exercise before reset, return to the printed practice checkout and run `git bisect reset` there.
 
 ## Looking Ahead
 
@@ -240,3 +292,4 @@ History is only as useful as the content it records. Chapter 28 defines the boun
 
 - [Git log](https://git-scm.com/docs/git-log)
 - [Git bisect](https://git-scm.com/docs/git-bisect)
+- [Git diff](https://git-scm.com/docs/git-diff)

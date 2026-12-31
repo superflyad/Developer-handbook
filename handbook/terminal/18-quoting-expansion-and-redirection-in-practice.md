@@ -318,6 +318,26 @@ The shell establishes redirections before execution; truncation can happen befor
 
 Syntax that looks similar can have different evaluation and type behavior. Translate concepts, not punctuation alone.
 
+### Check the arguments a native command receives in PowerShell
+
+When an argument appears to vanish in a Windows script, check what the executable received before changing quotes. This probe uses Python and PowerShell 7.3 or later to compare two native argument-passing modes. Each script block confines the preference change to that call.
+
+```powershell
+$probe = 'import json, sys; print(json.dumps(sys.argv[1:]))'
+$probeArguments = @('--label', 'two words', '')
+
+& {
+    $PSNativeCommandArgumentPassing = 'Standard'
+    python -c $probe @probeArguments
+}
+& {
+    $PSNativeCommandArgumentPassing = 'Legacy'
+    python -c $probe @probeArguments
+}
+```
+
+With the tested Windows Python executable, `Standard` produces `["--label", "two words", ""]`, while `Legacy` produces `["--label", "two words"]`. PowerShell's default `Windows` mode uses modern argument handling for most executables and falls back to legacy handling for specified programs and file types. Check the executable and PowerShell version used by your real launcher. See [PowerShell argument parsing](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_parsing).
+
 ## Core Computer Science Concept
 
 Shell evaluation is a small **language-processing pipeline**. Parsing identifies syntax; expansions compute values; splitting and globbing can change cardinality; execution crosses a process interface.
