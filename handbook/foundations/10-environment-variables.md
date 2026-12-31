@@ -588,6 +588,48 @@ The first child applies both defaults because its environment has no `HANDBOOK_M
 
 Part I has now established files, processes, identities, streams, pipes, and inherited configuration. Chapter 11 combines those mechanisms into a practical method for designing reliable, composable engineering workflows.
 
+### Practice: compare child environment values in Bash and PowerShell
+
+A child process treats an omitted setting differently from an explicitly empty one. Use the same Python 3 program in both shells to see which value reaches the child.
+
+Save the probe as `show_mode.py` in a disposable directory.
+
+```python
+import os
+
+key = "HANDBOOK_FIXTURE_MODE"
+if key in os.environ:
+    print(f"present {os.environ[key]!r}")
+else:
+    print("absent")
+```
+
+In Bash, keep the fixture in a subshell. The one-command empty value does not carry into the next child.
+
+```bash
+(
+  unset HANDBOOK_FIXTURE_MODE
+  python show_mode.py
+  HANDBOOK_FIXTURE_MODE='' python show_mode.py
+  python show_mode.py
+  export HANDBOOK_FIXTURE_MODE='review'
+  python show_mode.py
+)
+```
+
+Save the PowerShell fixture as `test_mode.ps1` and run `pwsh -NoProfile -File ./test_mode.ps1` from the same directory. This part uses PowerShell 7.5 or later.
+
+```powershell
+$env:HANDBOOK_FIXTURE_MODE = $null
+python show_mode.py
+$env:HANDBOOK_FIXTURE_MODE = ''
+python show_mode.py
+$env:HANDBOOK_FIXTURE_MODE = 'review'
+python show_mode.py
+```
+
+[PowerShell documents an empty string as a present environment value starting in version 7.5](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_environment_variables). The shared probe prints `absent`, `present ''`, and `present 'review'` as those states reach each child. Use this observation when a local launcher and a CI job apply different defaults. Identify which of the three states the program receives before changing the defaulting rule.
+
 ## References
 
 - [Linux manual: `environ(7)`](https://man7.org/linux/man-pages/man7/environ.7.html)
