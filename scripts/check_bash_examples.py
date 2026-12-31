@@ -54,6 +54,7 @@ def main() -> None:
     check_compose_lab(image)
 
     check_runtime_limits()
+    check_workload_controls(image)
 
 
 def check_runtime_limits() -> None:
@@ -185,6 +186,42 @@ def check_compose_lab(image: str) -> None:
         if output.strip():
             raise SystemExit("A disposable project resource remained after cleanup")
     print("Verified Compose initialization, both requests, retained volume, and project cleanup.", flush=True)
+
+
+def check_workload_controls(image: str) -> None:
+    chapter = ROOT / "handbook/containers/87-container-security-and-least-privilege.md"
+    sample = chapter.read_text(encoding="utf-8").split("## 30.", 1)[1].split("## 31.", 1)[0]
+    lab, = re.findall(r"^\x60{3}bash\n(.*?)\n\x60{3}$", sample, re.MULTILINE | re.DOTALL)
+    with TemporaryDirectory(prefix="handbook-workload-observation-") as directory:
+        script = Path(directory) / "workload-lab.sh"
+        script.write_text(lab, encoding="utf-8")
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", str(script)],
+            text=True,
+            encoding="utf-8",
+            cwd=directory,
+            env={**os.environ, "HANDBOOK_LAB_IMAGE": image},
+            capture_output=True,
+            timeout=45,
+        )
+    print(result.stdout, end="", flush=True)
+    print(result.stderr, end="", flush=True)
+    if result.returncode:
+        raise SystemExit(f"The exact workload controls lab exited with {result.returncode}")
+    for expected in (
+        "CapEff=0000000000000000 CapBnd=0000000000000000 NoNewPrivs=1 Seccomp=2",
+        "read-only-root=yes",
+        "temporary-write=ok",
+    ):
+        if expected not in result.stdout:
+            raise SystemExit(f"Missing expected observation: {expected}")
+    identity = re.search(r"(?m)^container-id=([0-9a-f]{64})$", result.stdout)
+    remaining = subprocess.check_output(
+        ["docker", "ps", "--all", "--quiet", "--no-trunc"], text=True, encoding="utf-8", timeout=15,
+    ).splitlines()
+    if not identity or identity.group(1) in remaining:
+        raise SystemExit("The lab did not report and then remove its container")
+    print("Verified app identity, process control flags, independent mount checks, and exact cleanup.", flush=True)
 
 
 if __name__ == "__main__":
