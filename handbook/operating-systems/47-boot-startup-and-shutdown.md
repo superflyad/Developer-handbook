@@ -23,6 +23,8 @@ power or reset
 
 Platforms combine or subdivide these phases differently. Sleep resume, hibernation restore, container start, and virtual-machine start also follow different paths from a cold boot. Record which event actually occurred before comparing timing or logs.
 
+On Windows with Fast Startup enabled, a normal shutdown can close user sessions and save the kernel session to disk. The subsequent start restores that kernel state. A Windows restart goes through a full boot cycle. The time a user turns on the machine can therefore differ from the time the current kernel session began.
+
 ## 2. Firmware discovers a boot path
 
 Modern PCs commonly use UEFI firmware. It performs early platform initialization, consults configuration, and loads a selected EFI application such as an operating-system boot manager. Secure Boot can validate components against configured trust policy. Older BIOS and MBR paths still exist but are not interchangeable with UEFI.
@@ -60,7 +62,7 @@ systemctl --failed
 journalctl -b
 ```
 
-These commands describe a systemd-based system and require appropriate access. The critical chain identifies timing relationships, not necessarily the only cause of slow user experience.
+These commands describe a systemd-based system and require appropriate access. The `time` report measures system initialization through the manager's startup milestones. Application readiness, login, and interactive responsiveness have their own timestamps. The critical chain shows selected unit activation timing, which can reflect a unit's latest activation after a restart. Use the current boot's journal to put an activation in context.
 
 On Windows, Event Viewer and Windows Performance Recorder/Analyzer can provide boot evidence. PowerShell can inspect service states, but a stopped automatic service after boot needs its event history before diagnosis. On macOS, `log show --last 1h` and targeted `launchctl print` queries can help, with predicates and permissions chosen to avoid collecting unrelated sensitive logs.
 
@@ -153,6 +155,23 @@ It narrows logs and ownership to the failed phase and avoids risky changes to he
 
 Without rebooting, use existing logs to sketch the most recent startup timeline for your system: firmware or loader evidence if available, kernel start, service-manager readiness, login, and one user application. Record missing evidence rather than inventing timestamps. Make no boot or startup configuration changes.
 
+On Windows, start with the reported boot time and a small sample of retained operating-system start records. Select the provider and event ID together because event IDs can be reused across providers.
+
+```powershell
+$boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+"Reported OS boot UTC: $($boot.ToUniversalTime().ToString('o'))"
+
+$filter = @{
+    LogName = 'System'
+    ProviderName = 'Microsoft-Windows-Kernel-General'
+    Id = 12
+}
+Get-WinEvent -FilterHashtable $filter -MaxEvents 3 |
+    Select-Object Id, ProviderName, @{Name='RecordedUtc'; Expression={$_.TimeCreated.ToUniversalTime().ToString('o')}}
+```
+
+Compare times in UTC. `LastBootUpTime` is the reported OS boot time and `TimeCreated` is the timestamp of the recorded event. If the relevant record is missing or inaccessible, record that limit before comparing with a login or application timestamp.
+
 ## Looking Ahead
 
 Startup creates processes under specific identities and policies. Chapter 48 follows an access request through process credentials, directory traversal, object permissions, ACLs, and elevated privilege.
@@ -160,6 +179,9 @@ Startup creates processes under specific identities and policies. Chapter 48 fol
 ## References
 
 - [systemd: Bootup Process](https://www.freedesktop.org/software/systemd/man/latest/bootup.html)
+- [systemd-analyze: Boot timing and critical chains](https://www.freedesktop.org/software/systemd/man/latest/systemd-analyze.html)
 - [Microsoft: Advanced Troubleshooting for Windows Startup Issues](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/windows-boot-issues-troubleshooting)
+- [Microsoft: System event logs for reboots](https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/troubleshoot-unexpected-reboots-system-event-logs)
+- [Microsoft: System Power States and Fast Startup](https://learn.microsoft.com/en-us/windows/win32/power/system-power-states)
 - [Apple Platform Security: Boot Process](https://support.apple.com/guide/security/boot-process-secac71d5623/web)
 - [UEFI Forum Specifications](https://uefi.org/specifications)

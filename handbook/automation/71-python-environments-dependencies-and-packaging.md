@@ -250,6 +250,23 @@ status-report/
         └── cli.py
 ```
 
+`__init__.py` can be empty. Use the following `pyproject.toml` so this exercise needs only a build backend wheel and has no third-party runtime dependencies.
+
+```toml
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "status-report"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+status-report = "status_report.cli:main"
+```
+
 `cli.py` contains an ordinary entry point:
 
 ```python
@@ -269,9 +286,20 @@ from status_report.cli import main
 raise SystemExit(main())
 ```
 
-Create a clean environment, install the project in editable mode for development, and exercise both the module and generated script. Then build a wheel, create a second clean environment, install only that wheel, change to a directory outside the source tree, and repeat the checks.
+Place the matching Setuptools wheel from an approved source in a `wheelhouse` directory beside `pyproject.toml`. Record the artifact's SHA-256 digest and compare it with the publisher's digest. From the project directory, run the following in Windows PowerShell with Python 3.12 or later:
 
-Use an empty `dependencies` list for this isolated lesson unless an approved local wheelhouse is available. Adding an arbitrary internet dependency merely to demonstrate installation broadens the test's trust boundary unnecessarily.
+```powershell
+python -m venv .venv-build
+python -m venv .venv-run
+$buildPython = (Resolve-Path .venv-build/Scripts/python.exe).Path
+$runPython = (Resolve-Path .venv-run/Scripts/python.exe).Path
+& $buildPython -m pip install --no-index --find-links wheelhouse --editable .
+& $buildPython -m status_report
+& $buildPython -m pip wheel --no-deps --no-index --find-links wheelhouse --wheel-dir dist .
+& $runPython -m pip install --no-deps --no-index dist/status_report-0.1.0-py3-none-any.whl
+```
+
+On Unix-like systems, the two interpreters are `.venv-build/bin/python` and `.venv-run/bin/python`. Use those paths for the same module invocations. The build uses the local wheelhouse for its pinned backend. The installation in the second environment uses the resulting application wheel.
 
 ## Common Misconceptions
 
@@ -328,7 +356,21 @@ It prevents environment drift, wrong-interpreter installs, source-tree-only succ
 
 ## Practical Observation
 
-Create the minimal project in a disposable directory. Record the base interpreter, create two independent virtual environments, and compare `sys.executable`, `sys.prefix`, and installed metadata. Test editable execution in the first and wheel-only execution outside the source tree in the second. Delete both environments and prove they can be recreated from committed inputs.
+After building and installing the minimal project, leave the source directory before checking the second environment. Continue with the absolute `$runPython` path captured above:
+
+```powershell
+Push-Location ..
+try {
+    & $runPython -m status_report
+    $scriptPath = Join-Path (Split-Path -Parent $runPython) status-report.exe
+    & $scriptPath
+    & $runPython -c "import status_report; print(status_report.__file__)"
+} finally {
+    Pop-Location
+}
+```
+
+Both invocation forms should print `status-report 0.1.0` and exit 0. The import path should point into the runtime environment's `site-packages`. Unix-like systems install the script in `.venv-run/bin/status-report`; invoke it by absolute path while outside the project. Repeat the runtime installation in a fresh environment using the same wheel to practice rebuilding from the released artifact.
 
 ## Looking Ahead
 
@@ -341,4 +383,6 @@ Reproducible code still needs predictable runtime inputs and controlled evidence
 - [Python Packaging User Guide: `pylock.toml` specification](https://packaging.python.org/en/latest/specifications/pylock-toml/)
 - [Python Packaging User Guide: Entry points specification](https://packaging.python.org/en/latest/specifications/entry-points/)
 - [pip: Repeatable installs](https://pip.pypa.io/en/stable/topics/repeatable-installs/)
+- [pip: Build wheels with a local source directory](https://pip.pypa.io/en/stable/cli/pip_wheel/)
+- [PyPI: Setuptools 84.2.1 release artifacts](https://pypi.org/project/setuptools/84.2.1/#files)
 - [pip: Secure installs](https://pip.pypa.io/en/stable/topics/secure-installs/)
