@@ -46,7 +46,7 @@ Servers should present required intermediates. Sending only the leaf certificate
 
 Path validation answers whether a trusted authority certified the presented key. Identity verification separately asks whether the certificate identifies the service the client intended to reach.
 
-For a DNS-based service, the client constructs a reference identifier from its configured destination and matches it against appropriate certificate identifiers, normally `subjectAltName` entries. Connecting to an IP address while expecting a DNS certificate can fail because the reference identity changed.
+The client derives the reference identity from the service it was asked to reach. For HTTPS with a DNS name in the URL, it checks that name against a DNS identifier in the certificate's `subjectAltName` extension. If the URL uses an IP literal, that address must match an IP address entry in `subjectAltName` exactly. RFC 9525 excludes the certificate subject's Common Name from service identity matching.
 
 DNS resolution and certificate identity are related but distinct. An attacker who redirects DNS still needs a certificate acceptable for the intended reference identity. A valid certificate for `other.example` does not authenticate `api.example`.
 
@@ -105,12 +105,12 @@ Useful read-only observations include:
 | Goal | Command or tool |
 | --- | --- |
 | TLS and HTTP summary | `curl --verbose --head https://example.com/` |
-| Presented certificates | `openssl s_client -connect example.com:443 -servername example.com -showcerts` |
+| Presented certificates with verification | `openssl s_client -connect example.com:443 -servername example.com -verify_hostname example.com -verify_return_error -showcerts` |
 | Certificate details from a file | `openssl x509 -in certificate.pem -noout -text` |
 | Windows TLS summary | `curl.exe -vI https://example.com/` |
 | Interactive validation | Browser connection and certificate viewer |
 
-Always send the intended server name when using a generic TLS client; virtual hosts can select certificates by that name. `s_client` is an inspection tool, and its successful socket connection is not by itself proof that hostname and trust validation passed. Read its verification result and independently preserve the reference name.
+With `s_client`, `-servername` sends the name in the Server Name Indication (SNI) extension so a virtual host can select its certificate. `-verify_hostname` independently sets the expected identity, and `-verify_return_error` makes certificate verification errors abort the handshake. The `-showcerts` list contains what the server sent. The client's verified path can include certificates obtained from its own trust configuration.
 
 Do not normalize `--insecure`, `-k`, disabled hostname verification, or a blanket trust-store import as fixes. Those switches remove the control under investigation. If an isolated lab uses an untrusted test CA, scope that trust to the disposable lab and document its removal.
 
@@ -171,7 +171,15 @@ It prevents blind certificate replacement, dangerous verification bypasses, inco
 
 ## Practical Observation
 
-Inspect a public documentation site with a browser certificate viewer or a validating command-line client. Record the reference name, leaf identifiers, issuer chain, validity interval, negotiated protocol, and termination clues. Do not export private material or disable verification. Explain separately why the path is trusted and why the service name matches.
+Use curl with its default TLS checks to make a HEAD request and print the certificate information provided by its TLS backend. In Windows PowerShell, use `curl.exe` if `curl` resolves to an alias. The `certs` output variable requires curl 7.88 or later with OpenSSL, GnuTLS, Schannel, or Rustls.
+
+```text
+curl --disable --silent --show-error --head --max-time 10 --write-out "\nverify=%{ssl_verify_result}\n%{certs}" https://example.com/
+```
+
+A successful command and `verify=0` indicate that the requested verification succeeded for this client. Record the reference name from the URL and the leaf's DNS identifiers, issuer, and validity period. Some TLS backends omit decoded DNS identifiers from this display. Use the browser certificate viewer or inspect the public leaf certificate with the `openssl x509` command above to read those fields.
+
+If the command fails, save the error and the backend shown by `curl --version`. A chain-building error means this client could not build an acceptable path to a configured trust anchor. A name error means the presented certificate failed to match the requested identity. Record which client produced each result when comparing them.
 
 ## Looking Ahead
 
@@ -183,3 +191,5 @@ TLS provides a general protected channel. Chapter 61 examines SSH, which combine
 - [RFC 5280: Internet X.509 Public Key Infrastructure Certificate and CRL Profile](https://www.rfc-editor.org/rfc/rfc5280)
 - [RFC 9525: Service Identity in TLS](https://www.rfc-editor.org/rfc/rfc9525)
 - [RFC 9325: Recommendations for Secure Use of TLS and DTLS](https://www.rfc-editor.org/rfc/rfc9325)
+- [OpenSSL: `s_client` verification and certificate display](https://docs.openssl.org/3.5/man1/openssl-s_client/)
+- [curl: `--write-out` variables and TLS backends](https://curl.se/docs/manpage.html#-w)

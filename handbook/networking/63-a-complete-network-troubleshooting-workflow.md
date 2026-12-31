@@ -51,7 +51,7 @@ name and path                DNS answer, source selection, route, middleboxes
 host and link                interface, address, gateway, neighbor, frames
 ```
 
-An HTTP response proves that some lower-layer path carried an HTTP exchange. A TLS certificate error proves name resolution and transport progressed far enough to meet a TLS endpoint. A local “connection refused” after an immediate reset differs from a silent SYN timeout.
+An HTTP response shows that a path carried an exchange to an HTTP-speaking component. A TLS certificate error shows that the client reached a TLS endpoint and received a certificate it could evaluate. The hostname lookup might have happened earlier, on another system, or outside this request. Record any proxy involved and the destination the client actually used. An immediate reset and a silent SYN timeout provide different evidence about transport.
 
 Begin at the highest useful evidence and cross the adjacent boundary it does not explain. [Chapter 50](50-a-packets-journey-through-the-network-stack.md) defines these protocol responsibilities.
 
@@ -77,7 +77,7 @@ Record active interface state, source address, prefix, gateway, and the route se
 | --- | --- |
 | Linux | `ip route get 192.0.2.40` |
 | macOS | `route -n get 192.0.2.40` |
-| Windows | `Test-NetConnection 192.0.2.40 -DiagnoseRouting -InformationLevel Detailed` |
+| Windows | `Find-NetRoute -RemoteIPAddress 192.0.2.40` |
 
 For a directly connected next hop, inspect neighbor state only after confirming the route chooses that link. For Wi-Fi, verify association and local link conditions without assuming signal quality explains an application error.
 
@@ -100,7 +100,7 @@ To test one address while preserving HTTP host and TLS service identity, use an 
 curl --resolve api.example.test:443:192.0.2.40 https://api.example.test/health
 ```
 
-This changes the connection address for that invocation while retaining the URL name for TLS and HTTP. Editing a global hosts file or using the raw IP can change identity behavior and contaminate later tests. [Chapter 55](55-dns-and-name-resolution.md) provides the full resolver model.
+For a direct connection, this selects the address for that invocation while retaining the URL name for TLS and HTTP. When a proxy resolves the destination, use its observations to identify the selected address. [Chapter 55](55-dns-and-name-resolution.md) provides the full resolver model.
 
 ## 7. Test the exact transport, not generic reachability
 
@@ -201,9 +201,10 @@ A good conclusion connects mechanism to evidence and rules out the closest alter
 
 ```text
 Claim: backend B is omitted because its readiness check returns 503.
-Evidence: edge logs select A and C only; direct authorized check from the
-checker network returns 503 from B with request ID 8f2; B's application log
-shows dependency initialization incomplete at the same time.
+Evidence: the load balancer's health record marks B unhealthy because
+its check received 503 where it expected 200. A and C remained eligible
+and were selected. B's log shows incomplete dependency initialization
+for that check at the same time.
 Alternative ruled out: edge-to-B TCP and TLS both complete successfully.
 Next action: application owner repairs B readiness dependency; no firewall
 change is indicated.
@@ -285,7 +286,18 @@ It prevents random restarts, cache flushing, firewall widening, duplicate captur
 
 ## Practical Observation
 
-Choose an authorized read-only request to a documentation or lab service. Write the six-field symptom, inspect endpoint ownership where available, record DNS and route selection, test the exact port, and inspect TLS and HTTP. Stop as soon as every layer needed for the successful request is evidenced. Produce a sanitized handoff that distinguishes observations from inferences; do not change system or network state.
+Use the [loopback HTTP exercise in Chapter 50](50-a-packets-journey-through-the-network-stack.md#practical-observation) to rehearse an incident handoff. Keep the first run with its maintenance response. In a disposable copy of the script, change `send_response(503)` to `send_response(200)` and run it again. Keep the request method, path, and loopback address the same. The operating system assigns ports for each run, so record the observed tuple each time.
+
+| Field | What to record |
+| --- | --- |
+| Symptom and scope | One local Python client requests `GET /health`, expects HTTP 200, and receives HTTP 503 in the first run. |
+| Time and evidence | Record the time and timezone for each run. Save the printed TCP tuples and HTTP status lines. |
+| Comparison | The TCP connection succeeds in both runs. The status changes from 503 to 200 when the handler's response changes. |
+| Supported claim | The health request reached an HTTP handler and received the status selected by that handler. |
+| Scope limits | This exercise covers loopback TCP and plain HTTP. DNS, TLS, and remote intermediaries are outside its scope. |
+| Owner and next observation | Give the handler owner the request path, status, and observation time. Ask for the readiness decision or log entry that explains a real 503. |
+
+Use the same fields for an authorized service incident. Include the affected and working controls, keep observations separate from causal claims, and stop when the evidence identifies the owner and the next observation.
 
 ## Looking Ahead
 
@@ -294,6 +306,7 @@ Part V replaced “the network” with explicit protocols, endpoints, paths, and
 ## References
 
 - [Microsoft `Test-NetConnection` documentation](https://learn.microsoft.com/powershell/module/nettcpip/test-netconnection)
+- [Microsoft `Find-NetRoute` documentation](https://learn.microsoft.com/en-us/powershell/module/nettcpip/find-netroute)
 - [Linux `ip-route(8)` manual](https://man7.org/linux/man-pages/man8/ip-route.8.html)
 - [curl command-line manual](https://curl.se/docs/manpage.html)
 - [Wireshark User's Guide](https://www.wireshark.org/docs/wsug_html_chunked/)

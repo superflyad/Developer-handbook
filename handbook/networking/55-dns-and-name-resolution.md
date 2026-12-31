@@ -92,20 +92,20 @@ Do not expose an unrestricted recursive resolver to untrusted networks. Open rec
 
 ## 6. TTL controls cache reuse, not instant propagation
 
-A resource record's TTL is the maximum interval it may be cached before the source should be consulted again. A recursive resolver returns the remaining TTL, which decreases while cached. Resolvers and applications may apply policy that shortens caching, and some applications cache independently.
+A resource record's TTL determines how long a cache can ordinarily reuse it without refreshing it. A recursive resolver serving an unexpired cached record returns the remaining TTL. Resolvers and applications may apply shorter cache lifetimes, and applications can keep independent caches. A resolver configured to serve stale data can return an expired record when it cannot refresh the authoritative data. Under that mechanism, the reply carries a new short TTL, so a small positive TTL alone cannot establish freshness.
 
 When authoritative data changes, existing caches can continue serving the earlier RRset until its prior TTL expires. Lowering the TTL *after* a long-lived value was cached does not recall that cached copy. Planned migrations reduce TTL early enough for old cache entries to age out, then verify multiple resolver paths.
 
-A TTL of zero discourages reuse beyond the current transaction but does not make an update globally atomic. Delegation, application, negative, and intermediate caches have their own data and timing.
+For ordinary DNS caching, a TTL of zero limits use to the current transaction. Delegation, application, negative, and intermediate caches have their own data and timing, so a migration still needs checks across the affected resolver paths.
 
 ## 7. Negative answers and failures are not one result
 
 Important outcomes include:
 
-- **NXDOMAIN:** the queried name does not exist under the response's semantics;
-- **NODATA:** the name exists but has no record of the requested type;
-- **SERVFAIL:** the server could not complete resolution, perhaps because of validation or upstream failure;
-- **REFUSED:** the server declined the query under policy;
+- **NXDOMAIN:** the queried name, or the final target of a CNAME chain, does not exist. The answer can still contain the alias chain.
+- **NODATA:** a `NOERROR` response indicates that the name, or the final alias target, has no record of the requested type. Check the authority section when distinguishing a negative answer from a referral.
+- **SERVFAIL:** the server could not complete resolution, perhaps because of validation or upstream failure.
+- **REFUSED:** the server declined the query under policy.
 - timeout or transport failure: no useful DNS response arrived.
 
 [Negative answers can be cached](https://www.rfc-editor.org/rfc/rfc2308) using zone authority data. [Bounded caching of resolution failures](https://www.rfc-editor.org/rfc/rfc9520) can also prevent retry storms. Repeated querying can therefore reproduce a cached failure after the authoritative problem is repaired.
@@ -218,7 +218,20 @@ It prevents repeated record edits and cache flushing when the observed differenc
 
 ## Practical Observation
 
-Choose a public documentation domain that is safe to query. Resolve it through the operating-system API and the configured recursive resolver, recording type, server, response code, addresses, aliases, and TTL where available. Repeat once and explain which layer could have cached the result. Do not flush caches or query private names through public resolvers.
+On Windows, compare the addresses returned by the operating system with the record data returned by a DNS-specific request. The exercise uses IANA's documentation domain and your existing resolver configuration. The trailing dot makes the name absolute.
+
+```powershell
+$name = 'example.com.'
+Get-Date -Format o
+[Net.Dns]::GetHostAddresses($name) |
+    Select-Object AddressFamily, IPAddressToString
+Resolve-DnsName -Name $name -Type A -DnsOnly -NoHostsFile |
+    Select-Object Name, Type, Section, TTL, IPAddress, NameHost
+```
+
+Sort observations by their source. The operating-system API can return IPv4 and IPv6 candidates. The DNS command requests `A` records, skips the hosts file, and reports DNS record fields such as TTL. The `-DnsOnly` switch limits the request to DNS. If you see a discrepancy, compare the IPv4 address sets first. If either command fails, keep its error next to the result of the other lookup.
+
+Repeat the block once. Record the times, record types, address families, and any TTLs you see. An unchanged answer or a lower TTL can be consistent with caching. These two snapshots alone cannot identify which cache answered. Keep the time and naming path with the result when handing off a DNS incident.
 
 ## Looking Ahead
 
@@ -233,3 +246,7 @@ DNS produces candidate addresses, but a process still needs a socket endpoint. C
 - [RFC 9520: Negative Caching of DNS Resolution Failures](https://www.rfc-editor.org/rfc/rfc9520)
 - [RFC 2606: Reserved Top Level DNS Names](https://www.rfc-editor.org/rfc/rfc2606)
 - [RFC 4033: DNS Security Introduction and Requirements](https://www.rfc-editor.org/rfc/rfc4033)
+- [RFC 8767: Serving Stale Data to Improve DNS Resiliency](https://www.rfc-editor.org/rfc/rfc8767)
+- [IANA: Example Domains](https://www.iana.org/help/example-domains)
+- [Microsoft .NET: `Dns.GetHostAddresses`](https://learn.microsoft.com/en-us/dotnet/api/system.net.dns.gethostaddresses)
+- [Microsoft PowerShell: `Resolve-DnsName`](https://learn.microsoft.com/en-us/powershell/module/dnsclient/resolve-dnsname)
