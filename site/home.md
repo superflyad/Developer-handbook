@@ -109,7 +109,7 @@ Logs, traces, performance, incidents, and system design under real constraints.
 
 - [Test the Git snapshot you will send for review](../handbook/git/36-a-complete-git-change-lifecycle.md#practice-test-the-files-the-reviewer-will-receive).
 - [Check what an interrupted report export leaves readers](../handbook/automation/74-idempotency-state-retries-and-recovery.md#practice-publish-only-a-validated-report).
-- [Rehearse a report change across both boundaries](../HOW_TO_USE_THIS_HANDBOOK.md#rehearse-a-report-change-across-three-boundaries).
+- [Rehearse a report change from compatibility to recovery](../HOW_TO_USE_THIS_HANDBOOK.md#rehearse-a-report-change-across-three-boundaries).
 
 </section>
 
