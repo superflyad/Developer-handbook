@@ -205,6 +205,59 @@ The first launch reads the relative file from the supplied directory and reports
 
 Once processes and threads are runnable, the scheduler decides when they receive CPU time. Chapter 43 separates CPU contention from waiting and explains safe priority reasoning.
 
+### Practice: separate stored settings from a process's startup state
+
+The configuration file now contains a retry limit of zero. A running worker still retries. Before deciding the change failed to reach the host, check when the process reads the setting. This Python 3.11+ fixture gives a child process an explicit startup and finish boundary.
+
+```python
+import subprocess
+import sys
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+WORKER = """
+import time
+from pathlib import Path
+
+limit = Path("retry-limit.txt").read_text(encoding="utf-8").strip()
+Path("ready").touch()
+end = time.monotonic() + 15
+while not Path("finish").exists():
+    if time.monotonic() >= end:
+        raise TimeoutError("parent did not release fixture")
+    time.sleep(0.02)
+print(limit)
+"""
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    config = root / "retry-limit.txt"
+    config.write_text("3", encoding="utf-8")
+    command = [sys.executable, "-u", "-c", WORKER]
+    child = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, text=True)
+    try:
+        deadline = time.monotonic() + 5
+        while not (root / "ready").exists():
+            if child.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("worker did not reach its startup check")
+            time.sleep(0.02)
+        config.write_text("0", encoding="utf-8")
+        (root / "finish").touch()
+        old, _ = child.communicate(timeout=5)
+        assert child.returncode == 0 and old.strip() == "3"
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            child.communicate(timeout=5)
+
+    new = subprocess.check_output(command, cwd=root, text=True, timeout=5)
+    assert new.strip() == "0"
+    print("same file path: existing worker kept 3, new worker read 0")
+```
+
+The first process saved a snapshot of the file contents in its own memory. The second process read the file after the change. In a service review, name the documented reload or restart mechanism and verify the effective setting for the serving process after that action. Use [configuration provenance](../automation/72-configuration-secrets-logging-and-observability.md) to decide what version or source label can be reported safely.
+
 ## References
 
 - [Linux `fork(2)`](https://man7.org/linux/man-pages/man2/fork.2.html)
