@@ -288,6 +288,19 @@ Therefore:
 
 Use Standard for long-running, auditable, callback, or job-waiting workflows. Use Express for short, high-volume processing whose tasks are idempotent and whose logging and execution semantics fit the workload.
 
+### Practice: reconcile a workflow start with an unknown outcome
+
+A service starts the Standard workflow for business event `order-42` and times out before receiving the response. Its durable record stores the exact state machine identity, execution name, and original input reference. Predict the result for each observation.
+
+| Observation | AWS behavior | Evidence before proceeding |
+| --- | --- | --- |
+| The original Standard execution is still running. The caller sends the same execution name and input to the same machine. | `StartExecution` returns the original successful response. | Associate the returned execution ARN with the business event and confirm any later business result independently. |
+| The original Standard execution closed within the name retention period, or a different input already used that name. | `StartExecution` returns `ExecutionAlreadyExists`. | Use the existing execution reference or locate it from the recorded machine and name. Review its input and result. `DescribeExecution` is eventually consistent, so allow a bounded interval for a recent state change to appear. |
+| An Express caller receives no response to a start request. | Express `StartExecution` has no start idempotency guarantee. | Resolve the business outcome from durable application evidence before attempting the effect again. Keep that record for the replay window the application actually requires. |
+| `StartSyncExecution` for Synchronous Express returns HTTP 200 with `status=FAILED`. | The API returned the execution result. Its HTTP code alone only establishes that the service accepted the invocation. | Record the terminal status and failure details. Treat the business effect as unverified until the handler or downstream system can establish its outcome. |
+
+A Standard execution name can be reused 90 days after the execution closes, so preserve operation identity separately if the business can repeat or replay beyond that period. Keep the evidence accessible to the operator while protecting any sensitive workflow input. [StartExecution](https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartExecution.html) · [DescribeExecution](https://docs.aws.amazon.com/step-functions/latest/apireference/API_DescribeExecution.html) · [StartSyncExecution](https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartSyncExecution.html).
+
 ## 18. Retry only errors that can recover
 
 Step Functions `Retry` policies select error names and define interval, attempt count, backoff, maximum delay, and optional jitter. `Catch` routes terminal failures to explicit handling states. Without handling, an error fails the execution.
