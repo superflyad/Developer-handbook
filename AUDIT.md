@@ -54,7 +54,7 @@ The `v1.0.0` release was built from the tagged commit `2366046`. Its public mani
 | Git | 24–36 | Queued. |
 | Operating systems | 37–49 | Queued. |
 | Networking | 50–63 | Chapter 55 had initial scoped source work in PR #17. The part remains queued for a complete review. |
-| Automation | 64–77 | Queued. |
+| Automation | 64–77 | Scoped source checks and example results are recorded in the [automation review evidence](#automation-review-evidence). |
 | Containers | 78–89 | Queued. |
 | AWS | 90–105 | Chapter 97 had initial scoped source work in PR #17. The part remains queued for a complete review. |
 | System design | 106–117 | Queued. |
@@ -80,3 +80,15 @@ Once the source review is complete, evaluate the handbook as both a reading expe
 - An assistant should retrieve the canonical chapter, cite the relevant section, preserve qualifications, and distinguish the handbook's guidance from current external documentation.
 - The generated [chapter index](https://superflyad.github.io/Developer-handbook/llms.txt) and [agent evaluation set](AGENT_EVALUATION.md) are starting points. Record fresh-session results and holdout scenarios as described in [issue #20](https://github.com/superflyad/Developer-handbook/issues/20) before making a general performance claim.
 - Check the live website and downloadable formats against the same source revision, including search, chapter navigation, anchors, code blocks, and accessibility.
+
+## Automation review evidence
+
+| Chapters | Scope | Verified examples and limits |
+| --- | --- | --- |
+| 64–66 | [Automation economics](https://github.com/superflyad/Developer-handbook/pull/111), [shell output targeting](https://github.com/superflyad/Developer-handbook/pull/112), and [bounded polling](https://github.com/superflyad/Developer-handbook/pull/113). | Recalculated both workload estimates. Git Bash reproduced the old directory-target false success and a wrapped attempt count. The revised scripts verified output placement, cleanup, rejected inputs, and the arriving-file case. Signal behavior was reviewed by reference. |
+| 67–69 | [JSON parsing and field checks](https://github.com/superflyad/Developer-handbook/pull/114), [Python stdout encoding](https://github.com/superflyad/Developer-handbook/pull/115), and [file replacement](https://github.com/superflyad/Developer-handbook/pull/116). | Windows CPython exercised duplicate names, nonstandard number literals, usable UTF-8 output with ASCII text streams, and status and import behavior. File tests exercised repeatable output, invalid encoding, rejected aliases, and preserved bytes after failed replacement. |
+| 70–72 | [Process and HTTP boundaries](https://github.com/superflyad/Developer-handbook/pull/117), [wheel-only execution](https://github.com/superflyad/Developer-handbook/pull/118), and [configuration evidence](https://github.com/superflyad/Developer-handbook/pull/119). | Tested child status and timeout behavior, loopback HTTP response handling, installation and execution outside the source tree, and configuration precedence and marker containment. Production DNS and TLS remain outside the loopback exercise. The wheel exercise used native Windows PowerShell and a verified local backend wheel. |
+| 73–75 | [Test sensitivity](https://github.com/superflyad/Developer-handbook/pull/120), [recovery before checkpoint](https://github.com/superflyad/Developer-handbook/pull/121), and [task graph validation](https://github.com/superflyad/Developer-handbook/pull/122). | Deliberate changes failed the intended tests. Recovery reopened SQLite while keeping the simulated remote service alive. The task runner rejected incomplete graphs before actions, preserved unchanged output, and cleaned only its disposable build directory. |
+| 76–77 | [Terminal queue leases](https://github.com/superflyad/Developer-handbook/pull/123) and [environment-bound promotion](https://github.com/superflyad/Developer-handbook/pull/124). | A manual clock reproduced expiry, redelivery, and exhausted attempts. A local simulation rejected the same digest paired with the wrong environment, invalid artifact bytes, and stale rollback state. Distributed queue and deployment-service behavior was checked against the referenced documentation. |
+
+The [Part VI roadmap](https://github.com/superflyad/Developer-handbook/pull/125) was built with the site and checked against the generated chapter links and anchors. These checks cover the listed examples and claims. A full claim-by-claim review across interpreter, shell, and operating-system versions remains open.
