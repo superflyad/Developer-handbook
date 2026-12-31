@@ -120,8 +120,18 @@ th {
     text-decoration: none;
   }
 
+  table {
+    display: table;
+    overflow: visible;
+  }
+
+  th,
+  td {
+    overflow-wrap: anywhere;
+  }
+
   pre,
-  table,
+  tr,
   blockquote {
     break-inside: avoid;
   }
