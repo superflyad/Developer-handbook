@@ -103,6 +103,16 @@ Logs, traces, performance, incidents, and system design under real constraints.
 
 </section>
 
+<section class="home-index" aria-labelledby="home-practice-title" markdown="1">
+
+## Try a short practice {#home-practice-title}
+
+- [Test the Git snapshot you will send for review](../handbook/git/36-a-complete-git-change-lifecycle.md#practice-test-the-files-the-reviewer-will-receive).
+- [Check what an interrupted report export leaves readers](../handbook/automation/74-idempotency-state-retries-and-recovery.md#practice-publish-only-a-validated-report).
+- [Rehearse a report change across both boundaries](../HOW_TO_USE_THIS_HANDBOOK.md#rehearse-a-report-change-across-three-boundaries).
+
+</section>
+
 <section class="home-principle" aria-labelledby="home-principle-title" markdown="1">
 
 <div class="home-principle-meta"><span>02 / The method</span><span>From chapter 1</span></div>
