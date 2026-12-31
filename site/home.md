@@ -9,7 +9,7 @@ hide:
 
 <section class="home-hero" aria-labelledby="home-title" markdown="1">
 
-<div class="home-issue-line"><span>The Developer Handbook</span><span>Open field guide / Edition 01</span></div>
+<div class="home-issue-line"><span>The Developer Handbook</span><span>Open field guide</span></div>
 
 <div class="home-cover-grid" markdown="1">
 
