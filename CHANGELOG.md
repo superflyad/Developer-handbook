@@ -25,6 +25,7 @@ The project uses tagged editions for stable publication artifacts and records co
 - Added primary references and neutral examples to the Unix process and filesystem foundations.
 - Added practical examples for publishing and recovering a file, preserving pathnames during discovery, distinguishing search failures, and validating text records.
 - Clarified shell expansion, redirections, jobs, directory search permissions, and package-source selection.
+- Added reproducible shell startup observations and a Part II capstone that validates a replacement report before publishing it.
 - Verify the publication manifest's source revision and timestamp against the tagged checkout before uploading release files.
 
 ## [1.0.0]: 2026-11-01
