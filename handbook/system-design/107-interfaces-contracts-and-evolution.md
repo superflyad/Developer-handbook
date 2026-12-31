@@ -819,6 +819,39 @@ It reduces accidental public surfaces, duplicate effects, client-specific workar
 
 Choose one mutating API or event. Ask what happens when the response is lost after commit, the same input arrives twice, an old consumer sees a new enum, a replay occurs after idempotency expires, and the provider wants to remove a field. If the answers live only in implementation folklore, the interface is not yet a contract.
 
+### Practice: test a persisted setting against old and new readers
+
+A retry-limit fix now preserves an explicit zero. An older worker still treats that zero as an omitted setting and retries. Before the writer saves zero for shared work, test every reader version that can observe the setting.
+
+```python
+def legacy(settings):
+    return settings.get("retry_limit") or 3
+
+
+def current(settings):
+    selected = settings.get("retry_limit")
+    return 3 if selected is None else selected
+
+
+def can_publish_zero(eligible_readers):
+    return bool(eligible_readers) and all(reader({"retry_limit": 0}) == 0 for reader in eligible_readers)
+
+
+for settings, expected in (({}, (3, 3)), ({"retry_limit": 2}, (2, 2)),
+                           ({"retry_limit": 0}, (3, 0))):
+    actual = legacy(settings), current(settings)
+    assert actual == expected
+    print(settings, actual)
+
+mixed = (legacy, current)
+upgraded = (current,)
+assert not can_publish_zero(())
+assert not can_publish_zero(mixed)
+assert can_publish_zero(upgraded)
+```
+
+Use the matrix to choose whether to hold back the new value or scope it to a reader population that already supports it. Recheck persisted values before an old binary becomes a rollback target. Rolling back code leaves the saved setting in place. Use [architecture decisions](116-architecture-decisions-tradeoffs-and-evolution.md) to record who can enable writes and the evidence that makes an older reader ineligible.
+
 ## Looking Ahead
 
 Interfaces define the operations and observations a system must support. Chapter 108 maps those access patterns, invariants, consistency needs, and lifecycles to data models and storage engines without treating any one database as universal.
