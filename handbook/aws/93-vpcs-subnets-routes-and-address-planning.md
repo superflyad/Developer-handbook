@@ -214,35 +214,33 @@ Minimize direct public interfaces. Make the intended ingress layer explicit.
 
 ## 14. NAT gateways provide translated egress
 
-A public NAT gateway is placed in a public subnet, receives an Elastic IP, and reaches the internet through an internet gateway. A private IPv4 subnet can route `0.0.0.0/0` to that NAT gateway so its resources initiate connections without receiving direct inbound internet connections through the NAT.
+A private IPv4 subnet can send its default route to a public NAT gateway. The NAT gateway lets workloads initiate internet connections and uses translation state to return replies to the initiating workload.
 
-The packet path is:
+A **zonal public NAT gateway** sits in a public subnet and uses an Elastic IP for internet traffic sent through the internet gateway. A **regional NAT gateway** spans supported Availability Zones in a VPC under one gateway ID. It has its own route table with an internet gateway route and can serve private subnets without a public subnet to host the gateway. [AWS NAT gateway types](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html) · [Regional NAT gateway architecture](https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateways-regional.html).
 
 ```text
-private interface
-  -> private subnet route table
-  -> NAT gateway private address
-  -> public subnet route table
-  -> internet gateway
-  -> NAT gateway Elastic IP on the internet
+zonal:
+  private interface → workload subnet route table → zonal NAT gateway
+    → NAT subnet route table → internet gateway → internet
+
+regional:
+  private interface → workload subnet route table → regional NAT gateway
+    → regional NAT route table → internet gateway → internet
 ```
 
-Responses follow the established translation state back to the source. The NAT gateway does not accept arbitrary internet-initiated connections for private instances.
+For private connectivity to other VPCs or on-premises networks using a private NAT gateway, use zonal availability mode. The public egress examples in this chapter describe a different destination and gateway configuration.
 
-Private NAT gateways serve private connectivity patterns and do not provide internet egress by routing to an internet gateway.
+## 15. Choose zonal or regional NAT from the egress requirements
 
-## 15. Align NAT gateways with Availability Zones
+| Requirement | Zonal gateway | Regional gateway |
+| --- | --- | --- |
+| Keep public egress available across AZs | Provision a gateway in each active AZ and route each private subnet to its local gateway. If several AZs share one zonal gateway, those workloads share its AZ dependency. | Route participating subnets to one regional gateway ID and verify which AZs it serves. In automatic mode, a newly used AZ can take up to 60 minutes to get local coverage. Until then, its traffic can cross to an existing AZ. |
+| Control outbound source addresses | Choose an Elastic IP for each public gateway and keep the partner allowlist current. | Choose whether AWS manages addresses automatically or you assign Elastic IP addresses per AZ in manual mode. In manual mode you also manage the enabled AZs. |
+| Estimate cost and capacity | Count provisioned gateways and review their data processing, transfer, and port allocation. | Count the AZs served by the gateway, plus data processing and applicable transfer. One gateway ID can incur multiple AZ-hour charges. |
 
-A NAT gateway is created in one Availability Zone and is redundant within that zone. If private subnets in several AZs all use one NAT gateway, they gain:
+[Regional NAT availability modes and expansion](https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateways-regional.html) · [Amazon VPC NAT gateway pricing](https://aws.amazon.com/vpc/pricing/).
 
-- dependence on the NAT gateway's AZ;
-- cross-AZ data paths and possible transfer cost;
-- a shared capacity and port-allocation boundary;
-- a wider egress failure domain.
-
-For resilient decentralized egress, deploy a NAT gateway per active AZ and route each private subnet to the NAT gateway in the same AZ. This costs more, so review whether private endpoints, proxies, IPv6, or eliminating unnecessary internet dependencies better fit the workload.
-
-Monitor NAT gateway errors, port allocation, bytes, packets, and cost. A default route is not capacity evidence.
+The local lab below uses a zonal design so you can trace the subnet-to-gateway mapping. Before moving an existing workload to regional NAT, capture the selected route, source IP observed by the destination, and a new-connection check for every active AZ. The migration sequences documented by AWS can reset open connections. Repeat the observations during the approved change window and verify that outbound dependencies still accept each source IP. [AWS migration guidance](https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateways-regional.html#convert-from-zonal-to-regional-nat-gateways).
 
 ## 16. IPv6 changes egress design
 
@@ -396,14 +394,14 @@ Asymmetric routing is not always invalid, but stateful devices and NAT translati
 
 ## 24. Practical model: validate an address and route plan
 
-This standard-library lab validates a dual-stack, two-AZ plan locally. It checks containment, overlap, IPv4 headroom, the chapter's `/64` IPv6 convention, explicit tier defaults, multi-AZ placement, and same-AZ NAT routing. It does not call AWS or model packet filters.
+This standard-library lab validates a dual-stack, two-AZ plan locally. It checks subnet allocation, default-route entries, zonal NAT placement, and longest-prefix selection. It separates what the route table declares from the selected route for a particular destination. The model uses one static CIDR entry per destination prefix and leaves prefix lists, propagated routes, and packet filtering to separate checks.
 
 Save as `test_vpc_plan.py`:
 
 ```python
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from ipaddress import ip_address, ip_network, IPv4Network, IPv6Network
 import unittest
 
@@ -412,6 +410,11 @@ import unittest
 class Route:
     destination: str
     target: str
+    state: str = "active"
+
+    def __post_init__(self) -> None:
+        if self.state not in {"active", "blackhole"}:
+            raise ValueError(f"unsupported route state: {self.state}")
 
     @property
     def network(self) -> IPv4Network | IPv6Network:
@@ -423,12 +426,22 @@ class RouteTable:
     name: str
     routes: tuple[Route, ...]
 
-    def target_for(self, destination: str) -> str | None:
+    def __post_init__(self) -> None:
+        prefixes = {route.network for route in self.routes}
+        if len(prefixes) != len(self.routes):
+            raise ValueError(f"{self.name} has duplicate destinations in the static route model")
+
+    def route_for(self, destination: str) -> Route | None:
         address = ip_address(destination)
-        matches = [route for route in self.routes if address in route.network]
-        if not matches:
-            return None
-        return max(matches, key=lambda route: route.network.prefixlen).target
+        matches = (route for route in self.routes if address in route.network)
+        return max(matches, key=lambda route: route.network.prefixlen, default=None)
+
+    def default_route(self, version: int) -> Route | None:
+        return next(
+            (route for route in self.routes
+             if route.network.version == version and route.network.prefixlen == 0),
+            None,
+        )
 
 
 @dataclass(frozen=True)
@@ -468,7 +481,9 @@ class VpcPlan:
         for index, subnet in enumerate(self.subnets):
             network4 = subnet_v4[index]
             network6 = subnet_v6[index]
-            if not network4.subnet_of(v4) or not network6.subnet_of(v6):
+            if network4.version != 4 or not 16 <= network4.prefixlen <= 28:
+                raise ValueError(f"{subnet.name} needs an IPv4 prefix from /16 through /28")
+            if network6.version != 6 or not network4.subnet_of(v4) or not network6.subnet_of(v6):
                 raise ValueError(f"{subnet.name} falls outside the VPC")
             if network6.prefixlen != 64:
                 raise ValueError(f"{subnet.name} violates the /64 IPv6 convention")
@@ -480,8 +495,12 @@ class VpcPlan:
                 raise ValueError(f"{subnet.name} lacks a route table")
 
             table = tables[subnet.route_table]
-            ipv4_default = table.target_for("198.51.100.10")
-            ipv6_default = table.target_for("2001:4860:4860::8888")
+            default4 = table.default_route(4)
+            default6 = table.default_route(6)
+            if any(route is not None and route.state == "blackhole" for route in (default4, default6)):
+                raise ValueError(f"{subnet.name} has a blackhole default")
+            ipv4_default = default4.target if default4 else None
+            ipv6_default = default6.target if default6 else None
             if subnet.tier == "public":
                 if ipv4_default != "igw" or ipv6_default != "igw":
                     raise ValueError(f"{subnet.name} lacks public defaults")
@@ -494,7 +513,7 @@ class VpcPlan:
                     raise ValueError(f"{subnet.name} lacks IPv6 egress-only route")
             elif subnet.tier == "isolated":
                 if ipv4_default is not None or ipv6_default is not None:
-                    raise ValueError(f"{subnet.name} is not isolated")
+                    raise ValueError(f"{subnet.name} has a default route in the isolated tier")
             else:
                 raise ValueError(f"unknown tier: {subnet.tier}")
 
@@ -562,7 +581,45 @@ class VpcPlanTests(unittest.TestCase):
                 Route("10.42.48.0/24", "eni-inspection"),
             ),
         )
-        self.assertEqual("eni-inspection", table.target_for("10.42.48.10"))
+        self.assertEqual(Route("10.42.48.0/24", "eni-inspection"), table.route_for("10.42.48.10"))
+
+    def test_more_specific_blackhole_remains_the_selected_route(self) -> None:
+        unavailable = Route("198.51.100.0/24", "nat-retired", state="blackhole")
+        table = RouteTable("app", (Route("0.0.0.0/0", "nat-a"), unavailable))
+        self.assertEqual(unavailable, table.route_for("198.51.100.10"))
+        self.assertEqual(Route("0.0.0.0/0", "nat-a"), table.route_for("203.0.113.10"))
+
+    def test_host_routes_cannot_stand_in_for_default_entries(self) -> None:
+        plan = complete_plan()
+        fake_public = RouteTable(
+            "public-a",
+            (
+                Route("10.42.0.0/16", "local"),
+                Route("2001:db8:1234:1a00::/56", "local"),
+                Route("198.51.100.10/32", "igw"),
+                Route("2001:db8::1/128", "igw"),
+            ),
+        )
+        self.assertIsNotNone(fake_public.route_for("198.51.100.10"))
+        self.assertIsNone(fake_public.default_route(4))
+        broken = replace(plan, route_tables=(fake_public, *plan.route_tables[1:]))
+        with self.assertRaisesRegex(ValueError, "public defaults"):
+            broken.validate()
+
+    def test_blackhole_default_cannot_satisfy_a_tier(self) -> None:
+        plan = complete_plan()
+        first, *remaining = plan.route_tables
+        entries = tuple(
+            replace(route, state="blackhole") if route.destination == "0.0.0.0/0" else route
+            for route in first.routes
+        )
+        broken = replace(plan, route_tables=(replace(first, routes=entries), *remaining))
+        with self.assertRaisesRegex(ValueError, "blackhole default"):
+            broken.validate()
+
+    def test_duplicate_destinations_need_a_different_route_model(self) -> None:
+        with self.assertRaisesRegex(ValueError, "duplicate destinations"):
+            RouteTable("ambiguous", (Route("0.0.0.0/0", "nat-a"), Route("0.0.0.0/0", "nat-b")))
 
     def test_cross_az_nat_is_rejected(self) -> None:
         plan = complete_plan()
@@ -615,6 +672,8 @@ Run it:
 python -m unittest -v test_vpc_plan.py
 ```
 
+Check the defaults directly as `0.0.0.0/0` and `::/0`, then check the selected route for each destination that matters. A narrower selected route can be in `blackhole` state because its target is unavailable. In that case, record the unavailable target and its prefix as the failure evidence. A successful lookup for a different destination cannot establish that this flow has a path. [AWS route priority](https://docs.aws.amazon.com/vpc/latest/userguide/route-tables-priority.html) · [EC2 route state](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Route.html).
+
 The IPv6 ranges use the documentation prefix `2001:db8::/32` and are examples only. Replace every range, AZ, capacity estimate, and route target with an approved plan before implementation. Validate actual AWS state separately through read-only inventory and reviewed infrastructure code.
 
 ## 25. Review a VPC plan
@@ -647,7 +706,7 @@ The plan is incomplete if its largest expected deployment or recovery event cann
 - “A public IP guarantees internet access.” The route, gateway, policy, return path, and application must also work.
 - “A private subnet cannot reach the internet.” It can initiate IPv4 connections through NAT or IPv6 connections through an egress-only internet gateway.
 - “A NAT gateway makes a subnet public.” It provides translated, initiated egress; it does not give private interfaces direct inbound internet reachability.
-- “One NAT gateway is multi-AZ because the service is managed.” A NAT gateway is zonal; cross-AZ users depend on its zone.
+- “One gateway ID tells me the egress failure domain.” Check its availability mode and AZ coverage. A single zonal gateway makes all of its users dependent on that AZ.
 - “The first matching route wins.” Longest prefix match wins, followed by AWS priority rules for equal prefixes.
 - “Same VPC means reachable.” Route selection is only one layer of the path.
 - “IPv6 needs no planning because addresses are abundant.” Prefix hierarchy, policy, dependencies, and operations still require design.
@@ -670,7 +729,7 @@ VPC routing applies **hierarchical address partitioning and longest-prefix selec
 
 ## From the Field
 
-A service deploys application instances into two private subnets but routes both through one NAT gateway in AZ A. During an AZ A event, the instances in AZ B remain healthy but cannot reach an external identity endpoint, so new sessions fail. The architecture review counted two application subnets but did not trace the egress dependency. Same-AZ NAT routes, private endpoints where supported, and a tested degraded-mode plan would expose and reduce that hidden shared failure domain.
+A service deploys application instances into two private subnets but routes both through one zonal NAT gateway in AZ A. During an AZ A event, the instances in AZ B remain healthy but cannot reach an external identity endpoint, so new sessions fail. The architecture review counted two application subnets but did not trace the egress dependency. Same-AZ zonal routes, or verified regional coverage in both AZs, remove that specific dependency. Private endpoints and a tested degraded mode can also reduce reliance on internet egress.
 
 ## Engineering Review
 

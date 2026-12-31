@@ -159,6 +159,55 @@ Latency often needs more than an average. A requirement may state that 90% compl
 
 Google's SRE guidance uses critical user journeys and user-centered service-level objectives for this reason: component health is useful evidence, but the journey is the outcome.
 
+### Practice: measure when collaborators can see a committed change
+
+Turn “updates appear within two seconds” into an acceptance check for an isolated test board. A project member commits an assignment during the modeled peak. A second, authorized member reads the board through its normal read path. Start the timer at the authoritative commit and stop it when that member first observes the exact expected revision. Count each committed change once, using the commit ledger as the denominator. Evaluate a change once its two-second deadline has elapsed, so a recent commit still inside the window remains pending.
+
+Before running the Python 3 fixture, classify each change as visible on time, late or missing, or pending. It uses one clock, one observation path, and a distinct task for each change.
+
+```python
+deadline_ms = 2_000
+observed_through_ms = 5_500
+
+# The authoritative ledger has one row per committed change.
+commits = {
+    "a": (18, 1_000),
+    "b": (5, 1_400),
+    "c": (9, 2_000),
+    "d": (3, 3_500),
+    "e": (4, 4_000),
+}
+# Each tuple is a change ID, a visible revision, and a probe time.
+observations = [
+    ("a", 18, 2_200),
+    ("a", 18, 2_300),
+    ("b", 4, 3_200),
+    ("b", 5, 3_401),
+    ("d", 3, 5_500),
+]
+
+eligible = {
+    change_id for change_id, (_, committed) in commits.items()
+    if committed + deadline_ms <= observed_through_ms
+}
+on_time = set()
+for change_id, visible_revision, observed in observations:
+    if change_id not in eligible:
+        continue
+    expected_revision, committed = commits[change_id]
+    if visible_revision == expected_revision and committed <= observed <= committed + deadline_ms:
+        on_time.add(change_id)
+
+assert on_time == {"a", "d"}
+assert eligible - on_time == {"b", "c"}
+assert commits.keys() - eligible == {"e"}
+print(f"visible on time: {len(on_time)}/{len(eligible)}")
+```
+
+Expect `visible on time: 2/4`. The second observation of `a` adds no success, the early observation of `b` shows a stale revision, and `d` qualifies exactly at the deadline. Removing all observations still leaves four eligible changes and yields zero successes. A report derived only from successful reads would lose the missing change from its denominator.
+
+For a deployed measurement, define what qualifies as visible if updates can supersede each other before the next probe. State the probe cadence, clock uncertainty, and how late telemetry or incomplete commit data affects the confidence of the result. Keep commit success and collaborator freshness as separate indicators. This fixture checks the decision rule over synthetic evidence. A peak-load test with real clients would exercise the requirement itself. See [Google SRE's guidance on measuring critical user journeys](https://sre.google/workbook/implementing-slos/#modeling-user-journeys) and [Chapter 121](../observability/121-metrics-slis-slos-and-actionable-alerts.md) for the measurement window and SLO.
+
 ## 8. Model the workload, not one average
 
 Architecture responds to distributions, concurrency, skew, and bursts. Record at least:
