@@ -14,6 +14,17 @@ For each chapter:
 4. Test the idea in real work.
 5. Record questions, failures, and better examples for future revisions.
 
+### Repeat a practice with one assumption changed
+
+After a practice works once, change one assumption. Write what you expect to observe and run the smallest safe check that could show you were wrong.
+
+1. Name the boundary the example tests. Identify the tool, the input it received, and where you can read the result.
+2. Save a baseline command and result from a disposable workspace.
+3. Change one input, state, or environment setting. Predict which observation should change and which should stay stable.
+4. Compare the result with your prediction. Write the first check you would run if the same symptom appeared in a different tool.
+
+For example, start with [Git's working tree and index](handbook/git/25-the-working-tree-index-and-head.md). Edit a tracked file in a practice repository, then stage that edit. Before staging, predict what `git diff` and `git diff --staged` will show. After staging, identify which comparison moved. The transferable check is to name both sides of a comparison before interpreting its output. Apply the same check to an environment diff when reading [a container delivery result](handbook/containers/89-a-complete-container-delivery-workflow.md).
+
 ## During daily engineering work
 
 Start with the decision you need to make. Use the linked chapters to find the relevant system boundary, then write down the observation that will tell you whether your next step worked.
