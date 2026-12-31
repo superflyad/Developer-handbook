@@ -111,6 +111,8 @@ The [Part X investigation route](https://github.com/superflyad/Developer-handboo
 | 126–127 | [Open and closed load models](https://github.com/superflyad/Developer-handbook/pull/226) and [staged removal of incident controls](https://github.com/superflyad/Developer-handbook/pull/229). | k6 2.4.0 completed the four measured loopback comparisons with enough listener backlog and no failed requests. A tabletop checked the decision when signals pass, breach thresholds, or are unavailable during a staged restart. |
 | 128–129 | [Logical-operation impact](https://github.com/superflyad/Developer-handbook/pull/230) and [loopback admission and recovery](https://github.com/superflyad/Developer-handbook/pull/231). | The impact model retained an unresolved outcome in its denominator. A real local HTTP server issued a capacity rejection before its SQLite read and then served the expected projection after the slot was released. The capstone labels production recovery evidence still required. |
 
+A [hosted Linux check](https://github.com/superflyad/Developer-handbook/actions/runs/52930034908/job/163870323721) also ran the exact WAL snapshot, deterministic thread race, executor timing, pipe lifecycle, and loopback admission fixtures with CPython 3.14.4 and SQLite 3.46.1. The Linux pipe count rose from 4 to 36 and returned to 4.
+
 These companion exercises extend the scoped evidence recorded above. Conditional results and operating-system-specific observations apply to the stated fixtures.
 
 ### Evidence for the Git and operating-systems review
