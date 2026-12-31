@@ -214,35 +214,33 @@ Minimize direct public interfaces. Make the intended ingress layer explicit.
 
 ## 14. NAT gateways provide translated egress
 
-A public NAT gateway is placed in a public subnet, receives an Elastic IP, and reaches the internet through an internet gateway. A private IPv4 subnet can route `0.0.0.0/0` to that NAT gateway so its resources initiate connections without receiving direct inbound internet connections through the NAT.
+A private IPv4 subnet can send its default route to a public NAT gateway. The NAT gateway lets workloads initiate internet connections and uses translation state to return replies to the initiating workload.
 
-The packet path is:
+A **zonal public NAT gateway** sits in a public subnet and uses an Elastic IP for internet traffic sent through the internet gateway. A **regional NAT gateway** spans supported Availability Zones in a VPC under one gateway ID. It has its own route table with an internet gateway route and can serve private subnets without a public subnet to host the gateway. [AWS NAT gateway types](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html) · [Regional NAT gateway architecture](https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateways-regional.html).
 
 ```text
-private interface
-  -> private subnet route table
-  -> NAT gateway private address
-  -> public subnet route table
-  -> internet gateway
-  -> NAT gateway Elastic IP on the internet
+zonal:
+  private interface → workload subnet route table → zonal NAT gateway
+    → NAT subnet route table → internet gateway → internet
+
+regional:
+  private interface → workload subnet route table → regional NAT gateway
+    → regional NAT route table → internet gateway → internet
 ```
 
-Responses follow the established translation state back to the source. The NAT gateway does not accept arbitrary internet-initiated connections for private instances.
+For private connectivity to other VPCs or on-premises networks using a private NAT gateway, use zonal availability mode. The public egress examples in this chapter describe a different destination and gateway configuration.
 
-Private NAT gateways serve private connectivity patterns and do not provide internet egress by routing to an internet gateway.
+## 15. Choose zonal or regional NAT from the egress requirements
 
-## 15. Align NAT gateways with Availability Zones
+| Requirement | Zonal gateway | Regional gateway |
+| --- | --- | --- |
+| Keep public egress available across AZs | Provision a gateway in each active AZ and route each private subnet to its local gateway. If several AZs share one zonal gateway, those workloads share its AZ dependency. | Route participating subnets to one regional gateway ID and verify which AZs it serves. In automatic mode, a newly used AZ can take up to 60 minutes to get local coverage. Until then, its traffic can cross to an existing AZ. |
+| Control outbound source addresses | Choose an Elastic IP for each public gateway and keep the partner allowlist current. | Choose whether AWS manages addresses automatically or you assign Elastic IP addresses per AZ in manual mode. In manual mode you also manage the enabled AZs. |
+| Estimate cost and capacity | Count provisioned gateways and review their data processing, transfer, and port allocation. | Count the AZs served by the gateway, plus data processing and applicable transfer. One gateway ID can incur multiple AZ-hour charges. |
 
-A NAT gateway is created in one Availability Zone and is redundant within that zone. If private subnets in several AZs all use one NAT gateway, they gain:
+[Regional NAT availability modes and expansion](https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateways-regional.html) · [Amazon VPC NAT gateway pricing](https://aws.amazon.com/vpc/pricing/).
 
-- dependence on the NAT gateway's AZ;
-- cross-AZ data paths and possible transfer cost;
-- a shared capacity and port-allocation boundary;
-- a wider egress failure domain.
-
-For resilient decentralized egress, deploy a NAT gateway per active AZ and route each private subnet to the NAT gateway in the same AZ. This costs more, so review whether private endpoints, proxies, IPv6, or eliminating unnecessary internet dependencies better fit the workload.
-
-Monitor NAT gateway errors, port allocation, bytes, packets, and cost. A default route is not capacity evidence.
+The local lab below uses a zonal design so you can trace the subnet-to-gateway mapping. Before moving an existing workload to regional NAT, capture the selected route, source IP observed by the destination, and a new-connection check for every active AZ. The migration sequences documented by AWS can reset open connections. Repeat the observations during the approved change window and verify that outbound dependencies still accept each source IP. [AWS migration guidance](https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateways-regional.html#convert-from-zonal-to-regional-nat-gateways).
 
 ## 16. IPv6 changes egress design
 
@@ -708,7 +706,7 @@ The plan is incomplete if its largest expected deployment or recovery event cann
 - “A public IP guarantees internet access.” The route, gateway, policy, return path, and application must also work.
 - “A private subnet cannot reach the internet.” It can initiate IPv4 connections through NAT or IPv6 connections through an egress-only internet gateway.
 - “A NAT gateway makes a subnet public.” It provides translated, initiated egress; it does not give private interfaces direct inbound internet reachability.
-- “One NAT gateway is multi-AZ because the service is managed.” A NAT gateway is zonal; cross-AZ users depend on its zone.
+- “One gateway ID tells me the egress failure domain.” Check its availability mode and AZ coverage. A single zonal gateway makes all of its users dependent on that AZ.
 - “The first matching route wins.” Longest prefix match wins, followed by AWS priority rules for equal prefixes.
 - “Same VPC means reachable.” Route selection is only one layer of the path.
 - “IPv6 needs no planning because addresses are abundant.” Prefix hierarchy, policy, dependencies, and operations still require design.
@@ -731,7 +729,7 @@ VPC routing applies **hierarchical address partitioning and longest-prefix selec
 
 ## From the Field
 
-A service deploys application instances into two private subnets but routes both through one NAT gateway in AZ A. During an AZ A event, the instances in AZ B remain healthy but cannot reach an external identity endpoint, so new sessions fail. The architecture review counted two application subnets but did not trace the egress dependency. Same-AZ NAT routes, private endpoints where supported, and a tested degraded-mode plan would expose and reduce that hidden shared failure domain.
+A service deploys application instances into two private subnets but routes both through one zonal NAT gateway in AZ A. During an AZ A event, the instances in AZ B remain healthy but cannot reach an external identity endpoint, so new sessions fail. The architecture review counted two application subnets but did not trace the egress dependency. Same-AZ zonal routes, or verified regional coverage in both AZs, remove that specific dependency. Private endpoints and a tested degraded mode can also reduce reliance on internet egress.
 
 ## Engineering Review
 
