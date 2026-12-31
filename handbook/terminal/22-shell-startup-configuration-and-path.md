@@ -414,6 +414,44 @@ The first shell reads the supplied interactive startup file. The second reads `B
 - [Zsh startup files](https://zsh.sourceforge.io/Doc/Release/Files.html)
 - [PowerShell profiles](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_profiles)
 
+### Practice: compare LF and CRLF on the actual script runner
+
+A shell script works in your terminal and fails on another runner. Compare its source bytes before treating the error as a change in shell syntax. Use Python 3.11+ with Bash on `PATH`, or pass the full path to the Bash executable as the first argument when running the saved fixture.
+
+```python
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+bash = sys.argv[1] if len(sys.argv) > 1 else shutil.which("bash")
+assert bash
+source = b"if true; then\n  printf '%s\\n' ready\nfi\n"
+fixture_env = {
+    key: value for key, value in os.environ.items()
+    if key not in {"BASH_ENV", "ENV", "SHELLOPTS"}
+}
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    for kind, content in (("LF", source), ("CRLF", source.replace(b"\n", b"\r\n"))):
+        fixture = root / "launch.sh"
+        fixture.write_bytes(content)
+        result = subprocess.run(
+            [bash, "--noprofile", "--norc", fixture.name],
+            cwd=root, env=fixture_env, capture_output=True, timeout=10,
+        )
+        print(kind, "exit", result.returncode, "stdout", result.stdout)
+        if kind == "LF":
+            assert result.returncode == 0 and result.stdout == b"ready\n"
+        if result.returncode:
+            print("first diagnostic", result.stderr.splitlines()[0])
+```
+
+Record the executable and line-ending bytes with the reproduction. The fixture reports the CRLF result because different Bash builds can handle this case differently. If a repository requires LF for script checkouts, specify and verify it as part of the source contract. See [Git's text and end-of-line attributes](https://git-scm.com/docs/gitattributes#_text).
+
 ## Looking Ahead
 
 Chapter 23 combines Part II into an efficient workflow: retrieve commands, investigate safely, compose incrementally, verify results, and recognize when interactive work should become automation.
