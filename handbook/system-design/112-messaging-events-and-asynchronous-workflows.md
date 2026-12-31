@@ -113,6 +113,66 @@ The relay can publish twice if it crashes after broker acceptance but before mar
 
 Change data capture can provide a similar bridge when its ordering, schema, filtering, retention, and recovery contract fits.
 
+### Practice: verify the outbox commit boundary
+
+A task reaches revision 18 when its new assignment and the outbox event commit together. Then a second update tries to insert the same event ID. Predict which task revision and which event the relay will see after the write connection closes.
+
+Run this Python 3.12 or later fixture. It creates a temporary SQLite file and never contacts a broker.
+
+```python
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+
+
+def assign(db, assignee, event_id):
+    with db:
+        db.execute(
+            "UPDATE tasks SET assignee = ?, version = version + 1 WHERE task_id = 7",
+            (assignee,),
+        )
+        version, = db.execute("SELECT version FROM tasks WHERE task_id = 7").fetchone()
+        db.execute(
+            "INSERT INTO outbox VALUES (?, ?, ?, ?)",
+            (event_id, 7, version, assignee),
+        )
+
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "roster.db"
+    with closing(sqlite3.connect(path, autocommit=False)) as writer:
+        with writer:
+            writer.execute(
+                "CREATE TABLE tasks (task_id INTEGER PRIMARY KEY, assignee TEXT, version INTEGER)"
+            )
+            writer.execute(
+                "CREATE TABLE outbox (event_id TEXT NOT NULL PRIMARY KEY, "
+                "task_id INTEGER, version INTEGER, assignee TEXT)"
+            )
+            writer.execute("INSERT INTO tasks VALUES (7, 'Taylor', 17)")
+
+        assign(writer, "Riley", "assignment-18")
+        try:
+            assign(writer, "Sam", "assignment-18")
+        except sqlite3.IntegrityError as error:
+            assert error.sqlite_errorname == "SQLITE_CONSTRAINT_PRIMARYKEY", error
+        else:
+            raise AssertionError("The duplicate outbox identifier should fail")
+
+    with closing(sqlite3.connect(path)) as relay:
+        task = relay.execute("SELECT assignee, version FROM tasks WHERE task_id = 7").fetchone()
+        pending = relay.execute("SELECT event_id, task_id, version, assignee FROM outbox").fetchall()
+
+    assert task == ("Riley", 18)
+    assert pending == [("assignment-18", 7, 18, "Riley")]
+    print("Committed task and relay event both describe revision 18.")
+```
+
+The duplicate event insert fails after the second task update executes. The transaction rolls that update back. The reopened relay connection still sees the first committed event with its original payload and identity. Use a stable event identity on publication retries as well. A broker can accept the event before the relay records progress, so the consumer still needs a deduplication or idempotency policy.
+
+The duplicate ID is a deliberate fixture failure. A production producer also needs a command retry policy that can return the prior result safely. See [SQLite's transaction documentation](https://www.sqlite.org/lang_transaction.html), [Python's connection context manager](https://docs.python.org/3/library/sqlite3.html#how-to-use-the-connection-context-manager), and [AWS's transactional outbox pattern](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html) for the database and relay boundaries.
+
 ## 8. Use an inbox for local atomic consumption
 
 When a consumer changes its database, store the received message identity and business transition in one transaction. The inbox record proves whether the message was applied locally.
@@ -120,6 +180,67 @@ When a consumer changes its database, store the received message identity and bu
 An inbox does not make an external API call atomic. For that, pass a stable idempotency key to the provider, query status after an unknown outcome, or reconcile later.
 
 Keep inbox retention aligned with replay. Partition and archive it deliberately; an unbounded inbox can become the consumer's largest dataset.
+
+### Practice: replay a delivery after the consumer fails
+
+An event adds one completed assignment to a board projection. The first delivery arrives before the projection row exists. A later delivery should be able to apply the change, and another copy should leave the count where it is. Predict what the inbox should contain after each attempt.
+
+Run this fixture with Python 3.12 or later and SQLite 3.24.0 or later. The receipt and projection live in the same transaction of an in-memory database. The event identity is stable across the three delivery attempts.
+
+```python
+from contextlib import closing
+import sqlite3
+
+
+def consume(db, event_id, board_id):
+    with db:
+        recorded = db.execute(
+            """
+            INSERT INTO inbox (subscriber, event_id) VALUES (?, ?)
+            ON CONFLICT (subscriber, event_id) DO NOTHING
+            """,
+            ("board-projection", event_id),
+        ).rowcount
+        if recorded == 0:
+            return "already_processed"
+        updated = db.execute(
+            "UPDATE boards SET completed = completed + 1 WHERE board_id = ?",
+            (board_id,),
+        ).rowcount
+        if updated != 1:
+            raise LookupError("Board projection is not ready")
+    return "applied"
+
+
+with closing(sqlite3.connect(":memory:", autocommit=False)) as db:
+    with db:
+        db.execute("""
+            CREATE TABLE inbox (
+                subscriber TEXT NOT NULL, event_id TEXT NOT NULL,
+                PRIMARY KEY (subscriber, event_id)
+            )
+        """)
+        db.execute("CREATE TABLE boards (board_id TEXT PRIMARY KEY, completed INTEGER NOT NULL)")
+
+    try:
+        consume(db, "assignment-42", "green-board")
+    except LookupError:
+        assert db.execute("SELECT count(*) FROM inbox").fetchone() == (0,)
+    else:
+        raise AssertionError("The missing board should roll back the receipt")
+
+    with db:
+        db.execute("INSERT INTO boards VALUES ('green-board', 0)")
+    assert consume(db, "assignment-42", "green-board") == "applied"
+    assert consume(db, "assignment-42", "green-board") == "already_processed"
+    assert db.execute("SELECT count(*) FROM inbox").fetchone() == (1,)
+    assert db.execute("SELECT completed FROM boards").fetchone() == (1,)
+    print("One committed receipt and one applied increment.")
+```
+
+If the first attempt committed only the receipt, redelivery would skip an effect that never occurred. Keeping both changes in the same transaction lets the failed attempt roll back and the next attempt apply the effect. A consumer can acknowledge after the local transaction has succeeded. If it loses the broker acknowledgment, another delivery finds the committed receipt. Retain inbox identities for the supported replay horizon and document what happens after that interval.
+
+[SQLite's UPSERT documentation](https://www.sqlite.org/lang_upsert.html) describes the explicitly targeted conflict clause used here. [AWS's transactional outbox guidance](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html) explains why downstream consumers still need a duplicate-handling policy. Effects in another service need their own durable idempotency or reconciliation boundary.
 
 ## 9. State ordering scope precisely
 

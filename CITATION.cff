@@ -12,7 +12,7 @@ authors:
     alias: "superflyad"
 repository-code: "https://github.com/superflyad/Developer-handbook"
 url: "https://superflyad.github.io/Developer-handbook/"
-version: "1.2.0"
+version: "1.5.0"
 date-released: "2026-12-31"
 license: "MIT"
 keywords:
@@ -33,4 +33,4 @@ preferred-citation:
       given-names: "Michael"
   year: 2026
   edition: "First edition"
-  url: "https://github.com/superflyad/Developer-handbook/releases/tag/v1.2.0"
+  url: "https://github.com/superflyad/Developer-handbook/releases/tag/v1.3.0"
