@@ -589,6 +589,51 @@ It reduces duplicate errors, unqueryable prose, excessive ingestion, leaked data
 
 Take one common error query and list the fields it extracts from message text. Promote stable concepts into typed schema fields, define their sensitivity and cardinality, then test that one failed request can be reconstructed without reading a body or secret.
 
+### Practice: verify context after two requests interleave
+
+Structured logs can carry the wrong request identifier when one request overwrites state used by another. This Python 3.11+ fixture interleaves two requests and varies where the identifier lives. Event barriers control the order.
+
+```python
+import asyncio
+from contextvars import ContextVar
+
+request_id = ContextVar("request_id")
+
+
+async def run(use_task_context):
+    a_started = asyncio.Event()
+    b_started = asyncio.Event()
+    shared = None
+    completion = {}
+
+    async def request(own_id, started, peer_started):
+        nonlocal shared
+        shared = own_id
+        token = request_id.set(own_id)
+        try:
+            started.set()
+            await peer_started.wait()
+            completion[own_id] = request_id.get() if use_task_context else shared
+        finally:
+            request_id.reset(token)
+
+    first = asyncio.create_task(request("r17", a_started, b_started))
+    await a_started.wait()
+    second = asyncio.create_task(request("r18", b_started, a_started))
+    await asyncio.gather(first, second)
+    return tuple(completion[name] for name in ("r17", "r18"))
+
+
+shared_result = asyncio.run(run(False))
+scoped_result = asyncio.run(run(True))
+assert shared_result == ("r18", "r18")
+assert scoped_result == ("r17", "r18")
+print("shared field", shared_result)
+print("task context", scoped_result)
+```
+
+[Python documents context variable support in asyncio](https://docs.python.org/3.14/library/contextvars.html#asyncio-support). Both variants can emit well-formed string fields, so a schema check can pass in either case. Add a fixture that asserts start and completion events carry the right identifier under overlap. When the work crosses a process or a network boundary, use the [causal context chapter](122-traces-profiles-and-causal-context.md) to decide what context must travel with it.
+
 ## Looking Ahead
 
 Chapter 121 converts user journeys into metrics, service-level indicators, objectives, error budgets, and alerts that demand action rather than merely report activity.
