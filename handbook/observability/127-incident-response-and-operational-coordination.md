@@ -341,6 +341,22 @@ Resume ordinary deployments deliberately. Confirm that queued changes were rebas
 
 Revoke temporary privilege and secrets, close vendor access, preserve the incident record, and schedule the learning review while memories and evidence remain available.
 
+### Practice: unwind two mitigations without bringing the incident back
+
+Writes in cell B are healthy again after a rollback. Export workers are paused and a lower retry cap is active. The database recovered enough headroom for a limited export restart. Both controls were introduced during the incident, so removing them together could send more work to the same database than the team has tested.
+
+Run this tabletop with an incident commander and an operations lead. Record one authorized change, one active measurement window, and one owner who can reverse the change. For the rehearsal, permit 10% of normal export concurrency for five minutes while retaining the retry cap.
+
+| During the restart | Evidence to record | Decision |
+| --- | --- | --- |
+| Write error ratio stays below 1%, and oldest pending write stays below 30 seconds | Affected-cell write probes and queue age, with their intervals and eligible population | Hold the trial at its current export share until the window completes |
+| Either bound is breached | A qualifying observation and the running export configuration | Pause the trial workers and confirm recovery at the write boundary |
+| An essential signal is missing or stale | The last valid timestamp and the measurement gap | Hold expansion and restore a trustworthy signal before increasing load |
+
+After the trial, decide separately whether to expand exports and whether the retry cap should remain. Record the actual exported work and completion lag as well as preservation of interactive writes. Verify that pausing the trial is safe for jobs in progress, including what will be retried. The handoff record should include which controls remain active, who can change them, and the next decision time.
+
+[Google SRE's incident response chapter](https://sre.google/workbook/incident-response/) supports a clear line of command and a live record. Its [cascading failure guidance](https://sre.google/sre-book/addressing-cascading-failures/) explains how retries and recovery traffic can overload a service during restoration.
+
 ## 19. Encode controlled incident decisions
 
 The following model makes command state and emergency changes reviewable. It does not replace an organization's response policy:
