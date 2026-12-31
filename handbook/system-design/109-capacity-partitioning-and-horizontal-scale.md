@@ -250,6 +250,51 @@ Write sharding spreads one logical stream across suffixes, but readers must quer
 
 AWS DynamoDB guidance, for example, recommends uniform activity across partition keys and documents write sharding for hot keys. The exact service limits can change; the enduring lesson is to model per-key capacity rather than table totals.
 
+### Practice: compare the busiest partition under two keys
+
+The task service plans four storage partitions, each budgeted for 1,000 write work units per second under the tested latency objective. A write work unit here represents the same measured cost across this fixture. Compare a tenant-level key with a tenant-and-project key before choosing which calls need cross-partition reads.
+
+Use this Python 3 fixture. Predict whether the 450-unit fleet average guarantees that all partitions fit. The checksum gives the example a deterministic mapping across processes.
+
+```python
+from zlib import crc32
+
+
+def load_by_partition(workload, by_project):
+    loads = [0, 0, 0, 0]
+    atlas_partitions = set()
+    for tenant, project, work in workload:
+        key = f"{tenant}/{project}" if by_project else tenant
+        partition = crc32(key.encode("ascii")) % len(loads)
+        loads[partition] += work
+        if tenant == "atlas":
+            atlas_partitions.add(partition)
+    return loads, len(atlas_partitions)
+
+
+peak = [
+    ("atlas", "plan", 650),
+    ("atlas", "build", 450),
+    ("atlas", "release", 350),
+    ("birch", "plan", 200),
+    ("cedar", "plan", 150),
+]
+tenant, tenant_fan_out = load_by_partition(peak, by_project=False)
+project, project_fan_out = load_by_partition(peak, by_project=True)
+heavy_project = [("atlas", "plan", 1_050), *peak[1:]]
+project_with_skew, _ = load_by_partition(heavy_project, by_project=True)
+
+assert sum(tenant) == sum(project) == 1_800
+assert tenant == [0, 200, 0, 1_600] and tenant_fan_out == 1
+assert project == [600, 0, 550, 650] and project_fan_out == 3
+assert max(project_with_skew) == 1_050
+print(f"tenant key: {tenant}, project key: {project}")
+```
+
+The project key passes this peak write case. An Atlas-wide read that covers those projects now touches three partitions instead of one, even if each project read remains local. With a single 1,050-unit project, the project key also exceeds the per-partition budget. Estimate peak load with actual key frequencies and measured resource cost, then replay the largest projects, failure scenarios, and cross-partition queries against the chosen storage engine.
+
+The fixture's modulus and partition budget describe a fixed teaching model. Managed engines can change placement or adapt capacity. AWS documents [per-partition limits and adaptive capacity](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/burst-adaptive-capacity.html), while Spanner documents the [read implications of adding a shard prefix](https://docs.cloud.google.com/spanner/docs/schema-design). Rebalancing, indexes, and multi-key transactions can change both the load and the reads.
+
 ## 15. Distinguish sharding from replication
 
 Sharding divides different data or work among nodes. Replication places copies of the same data or work in multiple locations.

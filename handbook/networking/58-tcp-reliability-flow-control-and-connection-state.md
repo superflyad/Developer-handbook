@@ -25,7 +25,7 @@ A successful handshake proves that TCP state was established with an endpoint at
 
 ## 2. Sequence numbers describe bytes
 
-TCP divides the stream into segments for transport, but sequence numbers count bytes. An acknowledgment normally reports the sequence number of the next byte the receiver expects. It is cumulative: acknowledging byte position 5001 means the receiver has accepted the contiguous stream through byte 5000.
+TCP divides the stream into segments and numbers the data bytes. Its acknowledgment field reports the next expected sequence number. For a run of data bytes, an acknowledgment of 5001 means the receiver has accepted the contiguous stream through byte 5000. The SYN and FIN flags each consume one position in sequence space as well.
 
 Selective acknowledgment, when negotiated, can additionally describe noncontiguous ranges already received. This helps a sender retransmit missing data without resending every later segment.
 
@@ -201,7 +201,50 @@ It prevents futile socket tuning, unsafe retries, false leak investigations, and
 
 ## Practical Observation
 
-Open a documentation page in a browser, then inspect established TCP connections owned by that browser. Record one local and remote tuple and its state without capturing payloads. Refresh the page and observe whether the browser reuses the connection or creates another. Explain what `ESTABLISHED` proves and name at least three things it does not prove.
+Read two length-prefixed messages and detect a third that ends early. Save this as `tcp-frames.py` and run it with Python 3. The sender and receiver communicate over IPv4 loopback. Each frame begins with a two-byte unsigned length in network byte order.
+
+```python
+import socket
+
+
+def read_exact(stream, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = stream.recv(min(size - len(data), 2))
+        if not chunk:
+            raise EOFError(f"Expected {size} bytes, received {len(data)}")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def read_frame(stream):
+    size = int.from_bytes(read_exact(stream, 2), "big")
+    if size > 256:
+        raise ValueError("Frame exceeds the 256-byte limit")
+    return read_exact(stream, size)
+
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    listener.settimeout(2)
+    with socket.create_connection(listener.getsockname(), timeout=2) as sender:
+        receiver, _ = listener.accept()
+        with receiver:
+            receiver.settimeout(2)
+            sender.sendall(b"\x00")
+            sender.sendall(b"\x05hello\x00\x03bye\x00\x04ab")
+            sender.shutdown(socket.SHUT_WR)
+
+            print(read_frame(receiver))
+            print(read_frame(receiver))
+            try:
+                read_frame(receiver)
+            except EOFError as error:
+                print(error)
+```
+
+Expect `b'hello'`, then `b'bye'`, then `Expected 4 bytes, received 2`. The two-byte read cap forces multiple reads for each full payload even on loopback. The first length header spans the two writes, and the second write contains bytes from three frames. The receiver finds frame boundaries using the lengths. It sees the early end after the sender closes its sending direction. In a streaming service, define what end-of-stream means at a frame boundary and treat an early end inside a frame as an incomplete message.
 
 ## Looking Ahead
 
@@ -213,3 +256,4 @@ TCP supplies an ordered stream but does not define requests, responses, cache be
 - [RFC 5681: TCP Congestion Control](https://www.rfc-editor.org/rfc/rfc5681)
 - [RFC 6298: Computing TCP's Retransmission Timer](https://www.rfc-editor.org/rfc/rfc6298)
 - [Linux `tcp(7)`](https://man7.org/linux/man-pages/man7/tcp.7.html)
+- [Python: Socket Programming HOWTO](https://docs.python.org/3/howto/sockets.html)
