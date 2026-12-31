@@ -159,6 +159,19 @@ Follow [automation testing](../automation/73-testing-linting-and-type-checking-a
 
 Review often overlaps with another task. Chapter 35 shows how to keep parallel working states separate without turning a stash into a long-term storage system.
 
+### Practice: review the supported branch on its own terms
+
+A retry-limit fix passed on main. Someone asks whether it is safe to backport. The supported branch has a default of two, while main defaults to three. Carry the original defect into the backport and identify which branch-specific behavior must remain.
+
+| Review question | Evidence for this change |
+| --- | --- |
+| Does it contain the intended correction? | The original and backported revisions, plus a diff that shows explicit zero remains zero |
+| Does the maintained contract survive? | A focused check on the backport that also verifies the default of two |
+| Did conflict resolution add scope? | A walkthrough of any manual changes, with behavior checked against that branch's dependencies and files |
+| What can the release owner expect? | A note identifying the supported release, its expected behavior, and a fallback that preserves the same configuration |
+
+Run the [backport fixture](32-rebasing-cherry-picking-and-history-rewriting.md#practice-verify-the-backported-behavior-on-its-own-branch). Preserve the main review evidence for context and attach a fresh result for the revision that will ship from the maintained branch.
+
 ## References
 
 - [GitHub: Pull request merges](https://docs.github.com/en/pull-requests/reference/pull-request-merges)
