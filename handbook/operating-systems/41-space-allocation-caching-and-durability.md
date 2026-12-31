@@ -182,6 +182,32 @@ The logical size is again `1048576` bytes. Compare it with the ranges reported b
 
 Files persist program code and data; processes turn that code into running state. Chapter 42 follows process creation, inherited context, execution, and exit.
 
+### Practice: observe visibility before and after a buffer flush
+
+A report writer says it wrote a result, but a reader opens the file and sees nothing. Observe which buffer held the bytes. This Python 3.11+ fixture writes a short record through an explicitly buffered stream and reads the file through a different handle.
+
+```python
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    report = Path(directory) / "result.txt"
+    payload = b"report ready\n"
+    with report.open("wb", buffering=4096) as writer:
+        writer.write(payload)
+        before = report.read_bytes()
+        writer.flush()
+        after = report.read_bytes()
+        assert before == b"" and after == payload
+        os.fsync(writer.fileno())
+
+    assert report.read_bytes() == payload
+    print("before flush:", len(before), "bytes; after flush:", len(after), "bytes")
+```
+
+The observed change was visibility to a reader after the application flushed its buffer. The sync request is a separate operation. A durable publication protocol also depends on the filesystem, device, and directory update semantics. This fixture observes the read path while the machine keeps running. See [Python's guidance for flushing before `fsync`](https://docs.python.org/3.14/library/os.html#os.fsync).
+
 ## References
 
 - [Linux `fsync(2)`](https://man7.org/linux/man-pages/man2/fsync.2.html)
