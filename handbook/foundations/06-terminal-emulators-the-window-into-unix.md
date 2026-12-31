@@ -422,6 +422,39 @@ With an ordinary terminal connection, the first call reports all three streams a
 
 When a tool behaves differently in a terminal and in CI, test the specific stream it uses. A shell's interactive mode and its file descriptor connections answer different questions.
 
+### Practice: measure terminal attachment before comparing output
+
+A tool emits prompts or colors in a terminal and changes its output when a runner captures it. Before comparing the text, check whether the relevant stream is actually attached to a terminal. Run this Python 3.11+ fixture from a terminal, then from the environment you use for automation.
+
+```python
+import json
+import subprocess
+import sys
+
+probe = """
+import json
+import sys
+
+print(json.dumps({name: getattr(sys, name).isatty() for name in ("stdin", "stdout", "stderr")}))
+"""
+
+print("inherited streams", flush=True)
+subprocess.run([sys.executable, "-c", probe], check=True, timeout=5)
+captured = subprocess.run(
+    [sys.executable, "-c", probe],
+    input="",
+    capture_output=True,
+    text=True,
+    check=True,
+    timeout=5,
+)
+reported = json.loads(captured.stdout)
+assert reported == {"stdin": False, "stdout": False, "stderr": False}
+print("captured streams", reported)
+```
+
+[Python defines `isatty()` as a check on an individual stream](https://docs.python.org/3.14/library/io.html#io.IOBase.isatty). The inherited result depends on how the program was launched. The second invocation uses pipes for all three child handles. On Windows, the [C runtime's device predicate](https://learn.microsoft.com/cpp/c-runtime-library/reference/isatty) also recognizes character devices such as the null device. A child whose standard input is redirected to the null device can therefore report true for that stream. An empty input pipe keeps the captured case comparable across these platforms. Record the stream a program uses for progress, prompts, or machine data before comparing the effects of redirection.
+
 ## References
 
 - [Linux manual: `pty(7)`](https://man7.org/linux/man-pages/man7/pty.7.html)
