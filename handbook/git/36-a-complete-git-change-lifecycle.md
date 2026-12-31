@@ -22,14 +22,16 @@ The bare repository stands in for a remote, but it does not provide pull request
 ## 2. Create a shared starting point
 
 ```bash
-lab_dir=$(mktemp -d)
+lab_dir=$(mktemp -d) || exit 1
 printf 'Lab: %s\n' "$lab_dir"
-cd "$lab_dir"
+cd -- "$lab_dir" || exit 1
 git init --bare remote.git
 git --git-dir=remote.git symbolic-ref HEAD refs/heads/main
 git init -b main author
 git -C author config user.name "Lab Author"
 git -C author config user.email "author@example.invalid"
+git -C author config commit.gpgSign false
+git -C author config rerere.enabled false
 printf 'mode=base\n' > author/config.txt
 git -C author add config.txt
 git -C author commit -m "Add baseline configuration"
@@ -38,6 +40,7 @@ git -C author push -u origin main
 git clone remote.git reviewer
 git -C reviewer config user.name "Lab Reviewer"
 git -C reviewer config user.email "reviewer@example.invalid"
+git -C reviewer config commit.gpgSign false
 ```
 
 The bare repository stores refs and objects, not checked-out files. `main` exists in both clones after the push and clone. The `.invalid` email domain is deliberately non-deliverable lab identity. Inspect the baseline before proceeding:
@@ -116,24 +119,27 @@ The reviewer fetches the updated branch and inspects what it proposes relative t
 
 ```bash
 git -C reviewer fetch origin
+candidate=$(git -C reviewer rev-parse origin/feature/safe-mode)
 git -C reviewer log --oneline --graph --decorate --all -n 10
-git -C reviewer diff --stat main...origin/feature/safe-mode
-git -C reviewer diff main...origin/feature/safe-mode
-git -C reviewer show origin/feature/safe-mode:config.txt
+git -C reviewer diff --stat "main...${candidate}"
+git -C reviewer diff "main...${candidate}"
+git -C reviewer show "${candidate}:config.txt"
 ```
 
 The proposed final diff should change `mode=reviewer` to `mode=integrated`. In a real PR, reviewers would also consider tests, requirements, and deployment effects. Here the reviewer chooses a squash integration to put one logical feature commit on `main`:
 
 ```bash
 git -C reviewer status --short
-git -C reviewer merge --squash origin/feature/safe-mode
+git -C reviewer merge --squash "$candidate"
 git -C reviewer diff --staged
 git -C reviewer commit -m "Integrate safe mode feature"
-git -C reviewer grep -n '^mode=integrated$' -- config.txt
+git -C reviewer diff --exit-code "$candidate" HEAD -- || exit 1
+git -C reviewer grep -n '^mode=integrated$' HEAD -- config.txt || exit 1
+published=$(git -C reviewer rev-parse HEAD)
 git -C reviewer push origin main
 ```
 
-`--squash` stages the combined change but does not create a merge commit. The commit made afterward has one parent. The feature branch's merge commit remains on its branch and is not an ancestor of the new squash commit. Compare the graph and IDs; similar trees do not imply identical ancestry.
+The squash commit has one parent. The empty tree diff confirms that the committed snapshot matches the reviewed candidate in this fixture. The candidate already contained the reviewer's base commit, so the resulting tree can match exactly. The feature branch's merge commit remains on its own line of ancestry. Keep the `published` ID for the rollback.
 
 ## 7. Practice a visible rollback
 
@@ -141,8 +147,8 @@ Assume post-integration validation finds that the feature behavior is unsafe. Si
 
 ```bash
 git -C reviewer log --oneline -n 3
-git -C reviewer revert --no-edit HEAD
-git -C reviewer grep -n '^mode=reviewer$' -- config.txt
+git -C reviewer revert --no-edit "$published"
+git -C reviewer grep -n '^mode=reviewer$' HEAD -- config.txt || exit 1
 git -C reviewer log --oneline --graph --decorate -n 5
 git -C reviewer push origin main
 ```
@@ -159,9 +165,11 @@ git -C reviewer log --oneline --graph --decorate --all -n 12
 git -C reviewer diff origin/main main
 git --git-dir=remote.git rev-parse refs/heads/main
 git -C reviewer rev-parse HEAD
+git -C author show HEAD:config.txt
+git -C author show origin/main:config.txt
 ```
 
-The last two IDs should match. `reviewer` should be clean and aligned with `origin/main`; the author feature branch should still contain the integrated value, while its fetched `origin/main` reflects the rollback. That difference is expected. The lab directory is the only disposable target; inspect its printed absolute path before removing it with your file manager or a carefully scoped shell operation. Do not apply broad recursive cleanup commands from this chapter to an arbitrary workspace.
+The two IDs should match, and the reviewer clone should be clean and aligned with `origin/main`. The final commands print `mode=integrated` for the author feature branch and `mode=reviewer` for its fetched view of the rolled-back main. To clean up, leave the lab directory and remove the temporary directory identified by the printed `Lab:` path.
 
 ## 9. What this lab did not prove
 
