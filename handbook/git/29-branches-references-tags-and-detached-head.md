@@ -107,14 +107,14 @@ Tags can technically be moved or deleted, but consumers often treat published re
 
 A commit is **reachable** from a ref if following parent links from the ref can reach it. A commit may remain reachable from another branch or tag after one branch is deleted.
 
-Inspect before deleting a local branch:
+Inspect whether a local branch contains commits outside the branch you plan to keep:
 
 ```bash
-git branch --merged
+git branch --merged main
 git log --oneline main..topic/clear-error
 ```
 
-`git branch -d topic/clear-error` refuses deletion when Git's merged check is not satisfied. `-D` forces deletion of the reference, not necessarily immediate deletion of every underlying object. Force deletion can still make work hard to find; verify what remains reachable first.
+`git branch -d topic/clear-error` checks whether the branch is fully merged into its configured upstream, or into `HEAD` when it has no upstream. The explicit `main` comparison above answers a separate question about reachability from `main`. `-D` bypasses the merged check. Verify which branch still reaches the work before using it.
 
 ## 8. Tags and branches are different contracts
 
@@ -127,20 +127,35 @@ Git permits more than this social convention, but workflows rely on it. CI syste
 
 The exact deployed artifact still needs its own immutable identity and verification.
 
-## 9. A disposable branch observation
+## 9. Observe branches, tags, and a detached commit
 
-Start from a disposable repository with an initial commit:
+Run this in Bash or Git Bash. It creates a disposable repository with its own commit identity.
 
 ```bash
-git branch main-point
-git switch -c topic/demo
-printf '%s\n' 'new work' > feature.txt
-git add -- feature.txt
-git commit -m 'Add feature note'
+lab=$(mktemp -d)
+cd "$lab"
+git init -q -b main
+git config --local user.name 'Handbook Lab'
+git config --local user.email handbook@example.invalid
+git config --local commit.gpgSign false
+git config --local tag.gpgSign false
+git commit --allow-empty -qm 'Start history'
+git tag -a -m 'Inspection point' lab-point
+git branch topic/demo
+
+git cat-file -t refs/tags/lab-point
+git cat-file -t 'refs/tags/lab-point^{commit}'
+git switch --detach lab-point
+git symbolic-ref -q HEAD
+printf 'symbolic-ref status: %s\n' "$?"
+git commit --allow-empty -qm 'Record a detached discovery'
+git for-each-ref --points-at=HEAD --format='%(refname:short)' refs/heads/
+git switch -c topic/keep-discovery
+git switch main
 git log --oneline --graph --decorate --all
 ```
 
-`main-point` still identifies the original commit. `topic/demo` identifies the new one. The example does not depend on the initial branch being named `main`.
+The first two checks print `tag` and `commit`. The annotated tag has its own object, and `^{commit}` resolves it to the commit it labels. While detached, `git symbolic-ref -q HEAD` prints nothing and exits with status 1. After the new commit, `git for-each-ref` prints nothing because no branch points to it yet. In the final graph, `topic/keep-discovery` names the new commit, while `main`, `topic/demo`, and `lab-point` still identify the starting point.
 
 ## 10. Common misconceptions
 
@@ -211,7 +226,7 @@ Correct ref reasoning prevents misplaced commits, accidental branch deletion, an
 
 ## Practical Observation
 
-In a disposable repository, create `topic/demo`, commit once, then inspect `git branch -v` and `git log --all --graph --decorate --oneline`. Switch to the original commit with `git switch --detach <commit-id>`, confirm `git branch --show-current` is empty, and return to the topic branch without changing files.
+Before running Section 9, predict which names will be attached to each commit in the final graph. Then add a lightweight tag at the starting point with `git tag lab-light main`. Compare `git cat-file -t refs/tags/lab-light` with `git cat-file -t refs/tags/lab-point` and explain the difference.
 
 ## Looking Ahead
 
@@ -222,3 +237,6 @@ Local references are only one repository's view. Chapter 30 introduces remote-tr
 - [Git branches](https://git-scm.com/docs/git-branch)
 - [Git switch](https://git-scm.com/docs/git-switch)
 - [Git tags](https://git-scm.com/docs/git-tag)
+- [Git symbolic references](https://git-scm.com/docs/git-symbolic-ref)
+- [Git revision syntax](https://git-scm.com/docs/gitrevisions)
+- [Git ref listing](https://git-scm.com/docs/git-for-each-ref)
