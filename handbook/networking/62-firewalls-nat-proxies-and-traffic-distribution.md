@@ -90,9 +90,11 @@ Connection reuse changes what is balanced. Thousands of HTTP requests can traver
 
 A TCP health check proves that a handshake completed at one endpoint. An HTTP check can validate a status and bounded response. Neither proves every dependency or business operation works.
 
-Checks that are too shallow route traffic to broken backends. Checks that include every dependency can remove all backends during one shared dependency failure and amplify an outage. Design readiness around whether this instance can safely accept work, with bounded cost and explicit failure thresholds.
+A shallow check can leave a broken backend in rotation. A check that includes every dependency can mark the entire fleet unhealthy during one shared dependency failure. The resulting traffic behavior depends on the balancer's policy. Design readiness around whether this instance can safely accept work, with bounded cost and explicit failure thresholds.
 
 Different components may check different endpoints on different schedules. Record the checker source, destination, interval, timeout, success criteria, and removal and recovery thresholds before explaining why a backend was selected.
+
+Distinguish target registration from target health. An AWS Application Load Balancer can generate a `503` when there are no registered targets or all registered targets are `unused`. When the group has only unhealthy registered targets across the enabled Availability Zones, AWS documents that it can route to them regardless of health. Record registration, health, and fail-open policy separately when explaining a response.
 
 ## 10. Cloud controls overlap without being identical
 
@@ -177,7 +179,16 @@ It prevents rule sprawl, unsafe bypasses, spoofed client identity, misleading he
 
 ## Practical Observation
 
-Choose one authorized service path and draw each known filter, NAT, proxy, and load balancer. For every hop, record the inbound and outbound tuple, TLS endpoint, client-identity source, health check, and policy owner. Mark unknowns rather than guessing, then select one read-only observation that could resolve the first unknown.
+Trace these two example requests through an AWS Application Load Balancer. Both clients received `503`. Each row combines an access-log observation with a target-group snapshot taken at the time of the request.
+
+| Request | `elb_status_code` | `target_status_code` | Target-group snapshot |
+| --- | --- | --- | --- |
+| A | `503` | `-` | No registered targets |
+| B | `503` | `503` | A registered target was selected |
+
+In A, the log records no target response. An empty target group accounts for the load balancer's error. Check the listener rule's chosen group and the deployment or registration history for that group. In B, the target sent a `503`. Use its logged address and request time to find the corresponding upstream logs. A passing health endpoint can coexist with a failing application request.
+
+For an authorized service of your own, record the downstream status, upstream response if present, target identity, and timestamp from the intermediary. When a target field is absent, check what that absence means in the product's logging format before deciding that no connection was attempted. Choose the next observation at the component that has the missing evidence.
 
 ## Looking Ahead
 
@@ -190,3 +201,6 @@ The networking chapters have built evidence at every layer. Chapter 63 combines 
 - [RFC 7239: Forwarded HTTP Extension](https://www.rfc-editor.org/rfc/rfc7239)
 - [RFC 9110: HTTP Semantics: Intermediaries](https://www.rfc-editor.org/rfc/rfc9110)
 - [NIST SP 800-41 Rev. 1: Guidelines on Firewalls and Firewall Policy](https://csrc.nist.gov/pubs/sp/800/41/r1/final)
+- [AWS: Application Load Balancer target health and fail-open behavior](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html)
+- [AWS: Application Load Balancer HTTP 503 troubleshooting](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-troubleshooting.html#http-503-issues)
+- [AWS: Application Load Balancer access-log fields](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html#access-log-entry-format)
