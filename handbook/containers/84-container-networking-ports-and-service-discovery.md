@@ -353,7 +353,7 @@ Treat inspection output as potentially sensitive: it can reveal topology, intern
 
 ## 23. Safe engine lab: discover and publish one service
 
-Run this Bash lab on a disposable local Docker Engine 28 or later with `curl` available on the engine host. Set `HANDBOOK_LAB_IMAGE` to an approved, locally cached Alpine-compatible image. The lab verifies an HTTP response through both the bridge's DNS alias and the host's published endpoint.
+Run this Bash lab on a disposable local Docker Engine 28 or later with `curl` available on the engine host. Set `HANDBOOK_LAB_IMAGE` to an approved, locally cached image with `sh`, `httpd`, and `wget`, such as an official BusyBox image. An image may include BusyBox without all of its applets, so the lab checks its tools before making a network.
 
 ```bash
 #!/usr/bin/env bash
@@ -364,6 +364,11 @@ engine_version=$(docker version --format '{{.Server.Version}}')
 if [[ ! $engine_version =~ ^([0-9]+)\. ]] || (( BASH_REMATCH[1] < 28 )); then
   printf 'This lab requires Docker Engine 28 or later\n' >&2
   exit 64
+fi
+if ! docker run --rm --pull=never --network none --read-only --cap-drop ALL \
+    "$image" sh -c 'command -v httpd >/dev/null && command -v wget >/dev/null'; then
+  printf 'The local lab image must provide httpd and wget\n' >&2
+  exit 69
 fi
 network=''
 server=''
@@ -412,7 +417,11 @@ for ((attempt = 1; attempt <= 10; attempt += 1)); do
   sleep 0.25
 done
 
-test "$body" = "network-path-ok"
+if [[ $body != "network-path-ok" ]]; then
+  printf 'The peer did not receive the expected response\n' >&2
+  docker logs --tail 10 "$server" >&2 || true
+  exit 1
+fi
 
 published=$(docker port "$server" 8080/tcp)
 if [[ ! $published =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
@@ -529,5 +538,6 @@ One container can be reasoned about from a runtime command; a local system needs
 - [Docker Engine packet filtering and firewalls](https://docs.docker.com/engine/network/packet-filtering-firewalls/)
 - [Docker Engine host network driver](https://docs.docker.com/engine/network/drivers/host/)
 - [Docker CLI `docker network inspect`](https://docs.docker.com/reference/cli/docker/network/inspect/)
+- [BusyBox applet usage](https://busybox.net/downloads/BusyBox.html)
 - [Linux `network_namespaces(7)` manual page](https://man7.org/linux/man-pages/man7/network_namespaces.7.html)
 - [Linux `veth(4)` manual page](https://man7.org/linux/man-pages/man4/veth.4.html)
