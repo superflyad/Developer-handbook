@@ -129,10 +129,10 @@ Listing all routes is useful, but a destination-specific lookup is stronger evid
 | --- | --- | --- | --- |
 | IPv4 routes | `ip route show` | `netstat -rn -f inet` | `Get-NetRoute -AddressFamily IPv4` |
 | IPv6 routes | `ip -6 route show` | `netstat -rn -f inet6` | `Get-NetRoute -AddressFamily IPv6` |
-| Lookup destination | `ip route get 198.51.100.70` | `route -n get 198.51.100.70` | Inspect sorted matching `Get-NetRoute` entries |
+| Lookup destination | `ip route get 198.51.100.70` | `route -n get 198.51.100.70` | `Find-NetRoute -RemoteIPAddress 198.51.100.70` |
 | Trace | `traceroute` or `tracepath` where installed | `traceroute` | `Test-NetConnection -TraceRoute` or `tracert` |
 
-Windows route selection also considers interface and route metrics; `Find-NetRoute` may be available on supported systems for remote-address selection. Record the exact destination and source constraints rather than relying only on a printed table.
+Windows uses the sum of the route and interface metrics for metric-based preference. `Find-NetRoute` returns the selected local address and the selected route. Supply any local address or interface constraint that the application uses when asking the system for the route, and record those constraints with the result.
 
 Route modifications can disconnect the current management session. Never add, delete, or flush routes merely to test a theory on a shared or remote host.
 
@@ -204,7 +204,25 @@ It reveals the actual winning route before teams change metrics, gateways, DNS, 
 
 ## Practical Observation
 
-Choose one documentation address and one reachable service address. Use read-only tools to identify the selected prefix, interface, next hop, and source for each. Explain why the default route wins or loses. If you run a trace, state its probe protocol and treat missing responses as unknown rather than failed hops.
+Ask Windows to select a route for the loopback address and a documentation address. This looks up local routing state without sending packets to either destination.
+
+```powershell
+foreach ($destination in '127.0.0.1', '198.51.100.70') {
+    $source, $route = Find-NetRoute -RemoteIPAddress $destination -ErrorAction Stop
+    [pscustomobject]@{
+        Destination = $destination
+        SourceAddress = $source.IPAddress
+        InterfaceIndex = $route.InterfaceIndex
+        SelectedPrefix = $route.DestinationPrefix
+        NextHop = $route.NextHop
+    }
+}
+```
+
+- For `127.0.0.1`, expect a loopback source and a prefix within `127.0.0.0/8`. A Windows IPv4 `NextHop` of `0.0.0.0` means the route names no separate gateway. The loopback result stays inside the host.
+- For `198.51.100.70`, expect `0.0.0.0/0` if a default route exists and no eligible more-specific route matches. A VPN or other local configuration can supply a more-specific entry. If the host has no eligible route, record the lookup error. This address belongs to TEST-NET-2 and is used here only as a lookup input.
+
+For a route with a gateway, repeat Chapter 53's cache lookup with the selected interface index and set `$gateways` to the route's `NextHop` value. On Linux or macOS, use the destination lookups from the table with the same two addresses and compare the fields your platform reports.
 
 ## Looking Ahead
 
@@ -217,3 +235,7 @@ Routes operate on addresses, while applications usually begin with names. Chapte
 - [RFC 6724: Default Address Selection for IPv6](https://www.rfc-editor.org/rfc/rfc6724)
 - [Linux `ip-route(8)`](https://man7.org/linux/man-pages/man8/ip-route.8.html)
 - [Microsoft PowerShell: `Get-NetRoute`](https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-netroute)
+- [Microsoft PowerShell: `Find-NetRoute`](https://learn.microsoft.com/en-us/powershell/module/nettcpip/find-netroute)
+- [Microsoft Learn: Windows interface and route metrics](https://learn.microsoft.com/en-us/windows-server/networking/technologies/network-subsystem/net-sub-interface-metric)
+- [RFC 1122: Requirements for Internet Hosts, Communication Layers](https://www.rfc-editor.org/rfc/rfc1122#section-3.2.1.3)
+- [RFC 5737: IPv4 Address Blocks Reserved for Documentation](https://www.rfc-editor.org/rfc/rfc5737#section-3)
