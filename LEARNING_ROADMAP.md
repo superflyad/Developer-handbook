@@ -2,6 +2,8 @@
 
 The roadmap moves from operating-system fundamentals toward designing, operating, and improving production systems.
 
+[Check your progress with a practice from each part](#check-your-progress-with-a-practice-from-each-part) when you want to test what you can explain and reproduce.
+
 Published material is organized into Parts and Chapters. The sequence is directional rather than frozen: chapters may be revised or reorganized when stronger dependencies and better learning paths become clear.
 
 For work that crosses parts, [choose a route in the reader guide](HOW_TO_USE_THIS_HANDBOOK.md#choose-a-route-across-parts).
@@ -1133,3 +1135,22 @@ Major structural changes should update:
 - `DECISIONS.md` when the change reflects a durable decision
 
 This keeps the plan visible and prevents the curriculum from depending on conversation memory.
+
+## Check your progress with a practice from each part
+
+Pick a part and use the linked practice to produce one observation you can explain to someone else. Record the decision or prediction first. If the result differs, identify the earlier assumption you need to revisit.
+
+| Part | Practice | Evidence to keep |
+| --- | --- | --- |
+| I. Foundations | [Preserve native bytes across redirection](handbook/foundations/08-standard-input-standard-output-and-standard-error.md#practice-preserve-native-output-bytes-through-redirection) | The bytes emitted, the bytes stored, and the path each took through the shell |
+| II. Terminal | [Check one report through two shells](handbook/terminal/23-building-an-efficient-command-line-workflow.md#practice-check-the-same-report-from-two-shell-entry-points) | Which filename each shell selected and the expected report bytes |
+| III. Git | [Test the files a reviewer will receive](handbook/git/36-a-complete-git-change-lifecycle.md#practice-test-the-files-the-reviewer-will-receive) | The candidate identity and the result from its exact staged files |
+| IV. Operating systems | [Build a cross-platform reproduction record](handbook/operating-systems/49-a-cross-platform-operating-system-investigation.md#practice-build-a-cross-platform-reproduction-record) | A matching input and observation from each platform, plus any untested platform |
+| V. Networking | [Isolate HTTP authority on one connection](handbook/networking/63-a-complete-network-troubleshooting-workflow.md#practice-isolate-http-authority-on-one-connection) | Which connection stayed fixed, the authorities you tried, and the responses |
+| VI. Automation | [Publish only a validated report](handbook/automation/74-idempotency-state-retries-and-recovery.md#practice-publish-only-a-validated-report) | What readers could open after an interrupted run and after a successful retry |
+| VII. Containers | [Prove the release target includes its test stage](handbook/containers/89-a-complete-container-delivery-workflow.md#practice-prove-the-release-target-includes-its-test-stage) | The failed test, the exact target selected, and the resulting build outcome |
+| VIII. AWS | [Reject a saved plan after another apply](handbook/aws/105-infrastructure-as-code-and-a-complete-aws-delivery-lifecycle.md#practice-reject-a-saved-plan-after-another-apply) | Which plan was based on the earlier state and the diagnostic that stopped it |
+| IX. System design | [Decide whether to cut over a shadow index](handbook/system-design/117-a-complete-system-design-review.md#practice-decide-whether-to-cut-over-a-shadow-index) | The decision, the evidence for it, and the result that could change it |
+| X. Observability | [Decide whether recovery has enough evidence](handbook/observability/129-a-complete-cross-layer-engineering-investigation.md#practice-decide-whether-recovery-has-enough-evidence) | Which user outcomes recovered, which cohorts still need evidence, and who checks them |
+
+Use the environment named by the chapter. The container and infrastructure practices require a disposable runtime and the tooling stated in their setup. For a cross-platform comparison, keep the result scoped to the runners you used.
