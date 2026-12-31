@@ -51,10 +51,9 @@ def main() -> None:
 
     image = "docker.io/library/busybox:1.37.0@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
     check_network_lab(image)
-    check_compose_lab(image)
-
-    check_runtime_limits()
     check_workload_controls(image)
+    check_compose_lab(image)
+    check_runtime_limits()
 
 
 def check_runtime_limits() -> None:
@@ -173,6 +172,10 @@ def check_compose_lab(image: str) -> None:
     volume = re.search(r"(?m)^volume-retained-after-down=(\S+)$", result.stdout)
     if not project or not volume or "peer and host requests returned compose-ready" not in result.stdout:
         raise SystemExit("The Compose lab did not record the expected requests and retained volume")
+    initializer_starting = [line for line in result.stderr.splitlines()
+                          if line.rstrip().endswith("-initialize-1 Starting")]
+    if len(initializer_starting) != 1:
+        raise SystemExit("The Compose initializer did not start exactly once")
     project_filter = f"label=com.docker.compose.project={project.group(1)}"
     for arguments in (
         ("ps", "--all", "--quiet"),
