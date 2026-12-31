@@ -473,26 +473,64 @@ This exercise reveals which layers are independent and which collapse together.
 
 ## 30. Safe engine lab: verify a least-authority container
 
-On an approved disposable Linux Docker-compatible engine, this Bash lab creates a container with a numeric non-root identity, read-only root, one bounded tmpfs, no network, no Linux capabilities, `no_new_privs`, and resource limits. It verifies that only the declared temporary path is writable and that device-node creation fails.
+Use an approved disposable Linux Docker Engine with seccomp support and a local Docker context. Set `HANDBOOK_LAB_IMAGE` to a cached, approved digest reference with `sh`, `awk`, `id`, and `cat`. Compare what Docker configured with what the workload process observes.
 
 ```bash
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-suffix="$RANDOM-$$"
-container="handbook-hardened-$suffix"
-image="alpine:3.21"
+: "${HANDBOOK_LAB_IMAGE:?set a cached, digest-pinned shell image}"
+if [[ ! $HANDBOOK_LAB_IMAGE =~ @sha256:[0-9a-f]{64}$ ]]; then
+  printf 'Expected a digest-pinned image reference.\n' >&2
+  exit 1
+fi
+docker image inspect "$HANDBOOK_LAB_IMAGE" >/dev/null
 
+container=""
 cleanup() {
-  docker rm --force "$container" >/dev/null 2>&1 || true
+  if [[ -n $container ]]; then
+    docker rm --force "$container" >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-docker create \
-  --name "$container" \
+probe=$(cat <<'SH'
+test "$(id -u)" = 65532
+test "$(id -g)" = 65532
+awk '
+  /^CapEff:/     { effective = $2 }
+  /^CapBnd:/     { bounding = $2 }
+  /^NoNewPrivs:/ { no_new_privs = $2 }
+  /^Seccomp:/    { seccomp = $2 }
+  END {
+    print "CapEff=" effective, "CapBnd=" bounding,
+          "NoNewPrivs=" no_new_privs, "Seccomp=" seccomp
+    if (effective != "0000000000000000" || bounding != "0000000000000000" ||
+        no_new_privs != 1 || seccomp != 2) exit 1
+  }
+' "/proc/$$/status"
+awk '
+  $5 == "/" {
+    options = "," $6 ","
+    if (options ~ /,ro,/) root_read_only = 1
+  }
+  END {
+    print "read-only-root=" (root_read_only ? "yes" : "no")
+    if (!root_read_only) exit 1
+  }
+' "/proc/$$/mountinfo"
+printf 'short-lived probe\n' > /tmp/handbook-probe
+test "$(cat /tmp/handbook-probe)" = 'short-lived probe'
+printf 'temporary-write=ok\n'
+SH
+)
+container=$(docker create \
+  --pull=never \
   --user 65532:65532 \
   --read-only \
-  --tmpfs /tmp:rw,nosuid,nodev,noexec,size=1m \
+  --tmpfs /tmp:rw,nosuid,nodev,noexec,size=1m,mode=1777 \
   --network none \
   --cap-drop ALL \
   --security-opt no-new-privileges \
@@ -500,54 +538,18 @@ docker create \
   --memory-swap 32m \
   --cpus 0.25 \
   --pids-limit 32 \
-  "$image" sh -c '
-    test "$(id -u)" = "65532"
-    test "$(id -g)" = "65532"
-    printf "writable-only-here\n" > /tmp/probe
-    test "$(cat /tmp/probe)" = "writable-only-here"
+  "$HANDBOOK_LAB_IMAGE" sh -eu -c "$probe")
+printf 'container-id=%s\n' "$container"
 
-    if touch /etc/should-not-exist 2>/dev/null; then
-      printf "root filesystem unexpectedly writable\n" >&2
-      exit 1
-    fi
-
-    if mknod /tmp/should-not-exist c 1 3 2>/dev/null; then
-      printf "device creation unexpectedly succeeded\n" >&2
-      exit 1
-    fi
-
-    test ! -e /etc/should-not-exist
-    test ! -e /tmp/should-not-exist
-  ' >/dev/null
-
-test "$(
-  docker inspect "$container" --format '{{.Config.User}}'
-)" = "65532:65532"
-
-test "$(
-  docker inspect "$container" --format '{{.HostConfig.ReadonlyRootfs}}'
-)" = "true"
-
-test "$(
-  docker inspect "$container" --format '{{.HostConfig.Privileged}}'
-)" = "false"
-
-test "$(
-  docker inspect "$container" --format '{{.HostConfig.NetworkMode}}'
-)" = "none"
-
-test "$(
-  docker inspect "$container" --format '{{json .HostConfig.CapDrop}}'
-)" = '["ALL"]'
-
-docker inspect "$container" --format '{{json .HostConfig.SecurityOpt}}'
-docker inspect "$container" --format '{{json .HostConfig.Tmpfs}}'
+configured=$(docker inspect "$container" --format \
+  '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.Privileged}} {{.HostConfig.NetworkMode}} {{json .HostConfig.CapDrop}}')
+test "$configured" = '65532:65532 true false none ["ALL"]'
 docker start --attach "$container"
 ```
 
-The lab verifies selected controls, not the absence of every escape path. It does not test the host's seccomp or mandatory-policy profile, user-namespace mapping, kernel patch level, image provenance, or remote authorization.
+`CapEff` and `CapBnd` show the effective and bounding capability masks. `NoNewPrivs=1` shows the kernel flag, and `Seccomp=2` shows filter mode. Filter mode does not identify the active policy or tell you which calls it permits. [Process status fields](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html) · [Kernel no_new_privs documentation](https://www.kernel.org/doc/html/latest/userspace-api/no_new_privs.html) · [Docker seccomp profiles](https://docs.docker.com/engine/security/seccomp/).
 
-The cleanup trap targets only the unique container. Pulling the image can leave a cache entry. Pin an approved digest when using the result as security evidence.
+The root mount's `ro` flag supplies evidence that a failed write by a non-root process alone cannot provide. The successful write checks the tmpfs separately. The lab checks these controls for a single process and leaves user-namespace mapping, mandatory policy, image provenance, and remote authorization to separate checks. [Mount information fields](https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html).
 
 ## 31. Produce a hardening plan with evidence
 

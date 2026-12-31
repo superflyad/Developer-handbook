@@ -231,6 +231,39 @@ A deletion workflow needs:
 
 Test deletion after schema changes and new integrations. If the team cannot enumerate copies, it cannot prove completion.
 
+### Practice: check a restore against the deletion journal
+
+A backup includes a tenant that was later deleted. The restore creates an isolated candidate with two tenants, and the service has a separately retained deletion journal. Its product policy requires reconciling that journal before making restored data readable. Predict which tenants may be published when the last deletion applied by the restore is behind the current journal watermark.
+
+The Python 3 fixture uses tenant identifiers and deletion markers only. It reports readiness for the declared cutoff and keeps restoring data separate from publishing it.
+
+```python
+def publishable_tenants(snapshot_ids, journal, applied_through, required_through):
+    if applied_through < required_through:
+        return None
+    removed = {tenant for revision, tenant in journal if revision <= applied_through}
+    return snapshot_ids - removed
+
+
+snapshot_ids = {"blue", "green"}
+deletions = [(31, "blue")]
+current_cutoff = 42
+
+assert publishable_tenants(snapshot_ids, deletions, 30, current_cutoff) is None
+assert publishable_tenants(snapshot_ids, deletions, 42, current_cutoff) == {"green"}
+
+# Another authorized deletion arrives before the service opens reads.
+deletions.append((43, "green"))
+current_cutoff = 43
+assert publishable_tenants(snapshot_ids, deletions, 42, current_cutoff) is None
+assert publishable_tenants(snapshot_ids, deletions, 43, current_cutoff) == set()
+print("Only reconciled tenants can be published at the declared cutoff.")
+```
+
+A missing watermark blocks all publication even when some restored tenants would otherwise be safe. A successfully reconciled result may contain zero publishable tenants, which is distinct from an unresolved restore. A real restore has to apply each authorized deletion across the declared readers, derived copies, and reload path, and prove that its watermark covers a complete journal interval. Transfer control from restore to live processing with a handoff that preserves later deletions.
+
+[Google SRE's data integrity chapter](https://sre.google/sre-book/data-integrity/) discusses checking recovery at the user-visible boundary. This fixture relies on a declared product retention policy and provides no evidence about physical erasure or later backup expiration.
+
 ## 15. Model abuse of valid features
 
 Not every harmful action exploits a technical vulnerability. An authenticated user may automate invitations, scrape shared content, spam notifications, enumerate organizations, or use exports to harass people. Abuse cases examine valid functions used at unintended scale, sequence, target, or purpose.
@@ -296,6 +329,60 @@ Happy-path tests prove that allowed users can work. Security tests must prove th
 - one tenant cannot consume unbounded shared capacity.
 
 Generate combinations of subject, tenant, resource, action, and state. Keep a small set of end-to-end isolation canaries because unit tests cannot detect a bypass around the policy layer.
+
+### Practice: recheck authorization before a queued export reads data
+
+An export job accepted at 09:00 can run after the initiating member loses export permission. Atlas Tasks requires current authorization when the worker reads the dataset and again when a caller downloads the resulting artifact. The queue carries the identity and approved scope established by the API. The worker uses that scope to request a fresh decision.
+
+Predict whether the worker reads the dataset in each case below. The Python 3 fixture uses a synthetic permission snapshot and records the attempted dataset reads.
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ExportJob:
+    requester: str
+    tenant: str
+    dataset: str
+
+
+def run_export(job, dataset_owners, current_grants, read_dataset):
+    scope = (job.requester, job.tenant, "export")
+    if current_grants is None:
+        return "authorization_unavailable"
+    if scope not in current_grants:
+        return "permission_denied"
+    if dataset_owners.get(job.dataset) != job.tenant:
+        return "dataset_out_of_scope"
+    read_dataset(job.tenant, job.dataset)
+    return "export_started"
+
+
+job = ExportJob("reviewer-1", "green", "green-tasks")
+owners = {"green-tasks": "green", "blue-tasks": "blue"}
+requested_scope = ("reviewer-1", "green", "export")
+reads = []
+
+
+def record_read(tenant, dataset):
+    reads.append((tenant, dataset))
+
+
+assert run_export(job, owners, set(), record_read) == "permission_denied"
+assert run_export(job, owners, None, record_read) == "authorization_unavailable"
+assert run_export(job, owners, {("reviewer-1", "blue", "export")}, record_read) == "permission_denied"
+
+out_of_scope = ExportJob(job.requester, job.tenant, "blue-tasks")
+assert run_export(out_of_scope, owners, {requested_scope}, record_read) == "dataset_out_of_scope"
+assert reads == []
+
+assert run_export(job, owners, {requested_scope}, record_read) == "export_started"
+assert reads == [("green", "green-tasks")]
+print("Only the currently authorized tenant dataset was read.")
+```
+
+The permission lookup's result must come from the policy authority. The resource store also needs to enforce the tenant scope on the actual read, which prevents a resource change between the check and use from exposing another tenant's data. Apply the same binding to publication and download, including a way to stop access to already created artifacts under the promised revocation window. The fixture reports an unavailable policy separately so the queue can defer the export without performing the read. [OWASP's Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) supports explicit deny-by-default decisions and verifying each protected operation at its enforcement point.
 
 ## 21. Assign ownership and residual risk
 

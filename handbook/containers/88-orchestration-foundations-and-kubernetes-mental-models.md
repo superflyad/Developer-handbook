@@ -434,7 +434,7 @@ Measure platform success through safer lead time, recovery, reliability, securit
 
 ## 30. Practical simulation: reconcile and roll replicas
 
-The following standard-library model demonstrates three ideas: a controller replaces missing replicas, a scheduler respects node capacity, and a rolling update preserves an availability floor while allowing bounded surge. It is conceptual; it does not reproduce Kubernetes source code, API timing, or every failure mode.
+The following standard-library model demonstrates three ideas: a controller replaces missing replicas, a scheduler respects node capacity, and rollout progress depends on spare capacity, readiness, and the availability budget. It is conceptual; it does not reproduce Kubernetes source code, API timing, or every failure mode.
 
 Save as `test_reconciliation.py`:
 
@@ -459,6 +459,7 @@ class Pod:
     node: str | None = None
     ready: bool = False
     age: int = 0
+    ready_ticks: int = 0
 
 
 class Cluster:
@@ -469,12 +470,18 @@ class Cluster:
         nodes: list[Node],
         max_surge: int = 1,
         max_unavailable: int = 1,
+        min_ready_ticks: int = 0,
     ) -> None:
+        if replicas < 1 or min(max_surge, max_unavailable, min_ready_ticks) < 0:
+            raise ValueError("Replica count must be positive and rollout settings nonnegative")
+        if max_surge == max_unavailable == 0:
+            raise ValueError("A rollout needs surge capacity or permission to lose availability")
         self.replicas = replicas
         self.revision = revision
         self.nodes = {node.name: node for node in nodes}
         self.max_surge = max_surge
         self.max_unavailable = max_unavailable
+        self.min_ready_ticks = min_ready_ticks
         self.pods: dict[str, Pod] = {}
         self.sequence = 0
 
@@ -509,7 +516,9 @@ class Cluster:
             if pod.node is None:
                 continue
             pod.age += 1
-            if pod.age >= 2:
+            if pod.ready:
+                pod.ready_ticks += 1
+            elif pod.age >= 2:
                 pod.ready = True
 
     def reconcile(self) -> None:
@@ -522,18 +531,16 @@ class Cluster:
         old = [
             pod for pod in self.pods.values() if pod.revision != self.revision
         ]
-        total = len(self.pods)
+        # Deleting an old replica and admitting a new one are separate decisions.
+        if old:
+            available = self.available()
+            floor = max(0, self.replicas - self.max_unavailable)
+            victim = min(old, key=lambda pod: (pod.uid in available, pod.uid))
+            if victim.uid not in available or len(available) > floor:
+                self.delete(victim.uid)
 
-        if len(current) < self.replicas and total < self.replicas + self.max_surge:
+        if len(current) < self.replicas and len(self.pods) < self.replicas + self.max_surge:
             self.create(self.revision)
-
-        ready = sum(pod.ready for pod in self.pods.values())
-        ready_current = sum(pod.ready for pod in current)
-        availability_floor = self.replicas - self.max_unavailable
-
-        if old and ready_current > 0 and ready > availability_floor:
-            victim = sorted(old, key=lambda pod: pod.uid)[0]
-            self.delete(victim.uid)
 
     def converge(self, limit: int = 100) -> None:
         for _ in range(limit):
@@ -541,13 +548,20 @@ class Cluster:
             if (
                 len(self.pods) == self.replicas
                 and all(pod.revision == self.revision for pod in self.pods.values())
-                and all(pod.ready for pod in self.pods.values())
+                and len(self.available()) == self.replicas
             ):
                 return
         raise TimeoutError("cluster did not converge")
 
     def endpoints(self) -> set[str]:
         return {pod.uid for pod in self.pods.values() if pod.ready}
+
+    def available(self) -> set[str]:
+        return {
+            pod.uid
+            for pod in self.pods.values()
+            if pod.ready and pod.ready_ticks >= self.min_ready_ticks
+        }
 
     def assert_capacity(self) -> None:
         for node in self.nodes.values():
@@ -601,6 +615,50 @@ class ReconciliationTests(unittest.TestCase):
         else:
             self.fail("rollout did not converge")
 
+    def test_zero_surge_rolls_with_an_unavailable_replica(self) -> None:
+        cluster = Cluster(2, "v1", [Node("node-a", 2)], max_surge=0, max_unavailable=1)
+        cluster.converge()
+        cluster.revision = "v2"
+        for _ in range(20):
+            cluster.reconcile()
+            self.assertLessEqual(len(cluster.pods), 2)
+            self.assertGreaterEqual(len(cluster.available()), 1)
+            if len(cluster.available()) == 2 and all(
+                pod.revision == "v2" for pod in cluster.pods.values()
+            ):
+                return
+        self.fail("zero-surge rollout did not converge")
+
+    def test_full_node_stalls_a_rollout_with_no_unavailable_budget(self) -> None:
+        cluster = Cluster(2, "v1", [Node("node-a", 2)], max_surge=1, max_unavailable=0)
+        cluster.converge()
+        old_endpoints = cluster.endpoints()
+        cluster.revision = "v2"
+        with self.assertRaises(TimeoutError):
+            cluster.converge(limit=10)
+        pending, = (pod for pod in cluster.pods.values() if pod.revision == "v2")
+        self.assertIsNone(pending.node)
+        self.assertEqual(cluster.endpoints(), old_endpoints)
+        cluster.assert_capacity()
+
+    def test_ready_endpoint_can_precede_deployment_availability(self) -> None:
+        cluster = Cluster(
+            1, "v1", [Node("node-a", 2)],
+            max_surge=1, max_unavailable=0, min_ready_ticks=2,
+        )
+        cluster.converge()
+        old_uid, = cluster.available()
+        cluster.revision = "v2"
+        cluster.reconcile()  # Create the new Pod.
+        cluster.reconcile()  # Schedule it.
+        cluster.reconcile()  # Mark it ready.
+        new_uid, = cluster.endpoints() - {old_uid}
+        self.assertEqual(cluster.available(), {old_uid})
+        cluster.reconcile()
+        self.assertIn(old_uid, cluster.endpoints())
+        cluster.reconcile()
+        self.assertEqual(cluster.available(), {new_uid})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
@@ -612,9 +670,120 @@ Run it:
 python -m unittest -v test_reconciliation.py
 ```
 
-The Service analogue returns only ready Pod UIDs. The scheduler analogue refuses to exceed per-node capacity. The controller permits one surge Pod and deletes an old Pod only above the availability floor.
+Predict each outcome before running the tests. With zero surge and permission to lose one replica, removing an old replica frees a slot. With zero unavailability and a full node, the new replica remains pending and the old endpoints keep serving. A readiness delay lets the new Pod join the model's endpoint set before it counts toward Deployment availability.
+
+Kubernetes Deployment budgets support counts and percentages. The model uses integer counts and simulated ticks. Real Deployments have `minReadySeconds`, and terminating Pods can continue to consume node resources after scale-down. A Service can also be configured to publish unready endpoints. [Kubernetes Deployment rolling-update settings](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#rolling-update-deployment) · [EndpointSlice conditions](https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/#conditions).
 
 The simulation omits API conflicts, asynchronous watches, admission, kubelet restart behavior, image pulls, taints, volumes, real resource dimensions, partitions, graceful termination, and controller-manager leadership. Use it to understand feedback loops, not to predict a cluster implementation.
+
+### Practice: observe a running Pod before and after readiness
+
+Use an approved disposable Linux kind cluster, its dedicated kubeconfig, and Bash. Set `HANDBOOK_KUBECONFIG` to that kubeconfig, `HANDBOOK_KIND_CONTEXT` to the cluster's context, and `HANDBOOK_LAB_IMAGE` to an approved digest-pinned image with BusyBox `sh`, `httpd`, `sleep`, and `wget`. The lab creates a generated namespace with a one-Pod Service and a separate client. Predict what the client and EndpointSlice will show before the server is ready. [kind quick start](https://kind.sigs.k8s.io/docs/user/quick-start/) · [Kubernetes probes](https://kubernetes.io/docs/concepts/workloads/pods/probes/) · [EndpointSlice conditions](https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/#conditions).
+
+```bash
+#!/usr/bin/env bash
+set -Eeuo pipefail
+: "${HANDBOOK_KUBECONFIG:?set the disposable cluster kubeconfig}"
+: "${HANDBOOK_KIND_CONTEXT:?set the disposable kind context}"
+: "${HANDBOOK_LAB_IMAGE:?set a digest-pinned BusyBox image}"
+[[ $HANDBOOK_KIND_CONTEXT == kind-* ]]
+[[ $HANDBOOK_LAB_IMAGE =~ ^[^[:space:]]+@sha256:[0-9a-f]{64}$ ]]
+
+kube() {
+  kubectl --kubeconfig "$HANDBOOK_KUBECONFIG" --context "$HANDBOOK_KIND_CONTEXT" "$@"
+}
+
+namespace=$(kube create -f - -o jsonpath='{.metadata.name}' <<'YAML'
+apiVersion: v1
+kind: Namespace
+metadata:
+  generateName: handbook-readiness-
+YAML
+)
+[[ $namespace == handbook-readiness-* ]]
+printf 'namespace=%s\n' "$namespace"
+trap 'kube delete namespace "$namespace" --timeout=45s >/dev/null' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+kube -n "$namespace" create -f - <<YAML
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web
+  labels: {app: handbook-web}
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: web
+      image: $HANDBOOK_LAB_IMAGE
+      command: ["sh", "-ec", "printf 'slice-ready\\\\n' > /tmp/index.html; exec httpd -f -p 8080 -h /tmp"]
+      readinessProbe:
+        exec:
+          command: ["sh", "-c", "test -f /tmp/ready"]
+        periodSeconds: 1
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: client
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: client
+      image: $HANDBOOK_LAB_IMAGE
+      command: ["sleep", "180"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  selector: {app: handbook-web}
+  ports:
+    - port: 8080
+YAML
+
+kube -n "$namespace" wait --for=jsonpath='{.status.phase}'=Running pod/web --timeout=60s
+kube -n "$namespace" wait --for=condition=Ready pod/client --timeout=60s
+
+wait_endpoint() {
+  local expected=$1 observed
+  for attempt in {1..30}; do
+    observed=$(kube -n "$namespace" get endpointslices -l kubernetes.io/service-name=web \
+      -o jsonpath='{.items[*].endpoints[*].conditions.ready}')
+    if [[ $observed == "$expected" ]]; then
+      printf 'endpoint-ready=%s\n' "$observed"
+      return
+    fi
+    sleep 0.25
+  done
+  printf 'endpoint readiness did not become %s\n' "$expected" >&2
+  return 1
+}
+
+wait_endpoint false
+if kube -n "$namespace" exec client -- wget -q -T 2 -O - http://web:8080/; then
+  printf 'the unready endpoint answered the Service\n' >&2
+  exit 1
+fi
+printf 'http-before-ready=unavailable\n'
+
+kube -n "$namespace" exec web -- touch /tmp/ready
+kube -n "$namespace" wait --for=condition=Ready pod/web --timeout=30s
+wait_endpoint true
+response=$(kube -n "$namespace" exec client -- sh -ec '
+  for attempt in 1 2 3 4 5; do
+    if wget -q -T 2 -O - http://web:8080/; then exit 0; fi
+    sleep 1
+  done
+  exit 1
+')
+test "$response" = slice-ready
+printf 'http-after-ready=%s\n' "$response"
+```
+
+The server Pod runs before the readiness marker exists. The first EndpointSlice observation and client request show whether the Service has a ready endpoint. After the marker is created, repeat both observations. This checks a single Service and Pod on kind. Production readiness needs application-specific signals and separate failure tests.
 
 ## 31. Create an orchestration responsibility map
 
