@@ -55,7 +55,7 @@ The `v1.0.0` release was built from the tagged commit `2366046`. Its public mani
 | Operating systems | 37–49 | Queued. |
 | Networking | 50–63 | Chapter 55 had initial scoped source work in PR #17. The part remains queued for a complete review. |
 | Automation | 64–77 | Queued. |
-| Containers | 78–89 | Queued. |
+| Containers | 78–89 | Scoped source checks and exercise results are recorded in the [container review evidence](#evidence-for-the-container-review). |
 | AWS | 90–105 | Chapter 97 had initial scoped source work in PR #17. The part remains queued for a complete review. |
 | System design | 106–117 | Queued. |
 | Observability | 118–129 | Queued. |
@@ -71,6 +71,17 @@ The audit is complete only when every chapter has a recorded review scope, evide
 | 17–18 | [Text representation and validation](https://github.com/superflyad/Developer-handbook/pull/36) and [shell expansion and redirection](https://github.com/superflyad/Developer-handbook/pull/37). | Git Bash exercised malformed records, argument counts, descriptor routing, and clobber behavior. Python's CSV reader preserved the quoted delimiter in the comparison fixture. |
 | 19–21 | [Job identity and status](https://github.com/superflyad/Developer-handbook/pull/38), [directory permissions](https://github.com/superflyad/Developer-handbook/pull/39), and [package provenance](https://github.com/superflyad/Developer-handbook/pull/40). | Git Bash retained child completion and PID-directed signal status. Ubuntu CI reproduced read versus search permissions. WinGet listed the installed package and its candidate update. The native interactive job-control example and package commands for APT, DNF, and Homebrew were reviewed by reference. |
 | 22–23 | [Inherited environment and shell startup](https://github.com/superflyad/Developer-handbook/pull/41), and [the Part II capstone](https://github.com/superflyad/Developer-handbook/pull/42). | Git Bash reproduced the separate startup modes, stable `PATH` changes, and report publication. Malformed input, a missing root, and a count mismatch each preserved the prior report. |
+
+### Evidence for the container review
+
+| Chapters | Scope | Verified examples and limits |
+| --- | --- | --- |
+| 78–80 | [Runtime isolation](https://github.com/superflyad/Developer-handbook/pull/127), [OCI layer identity](https://github.com/superflyad/Developer-handbook/pull/128), and [locked image dependencies](https://github.com/superflyad/Developer-handbook/pull/129). | Hosted Linux confirmed a read-only root, an empty effective capability set, and a usable bounded tmpfs. An offline fixture checked compressed layer digests and uncompressed DiffIDs separately. Hosted Buildx ran the exact Dockerfile, including network-disabled installation and its tests, and inspection linked the exported platform manifest to its image configuration. |
+| 81–83 | [Attestation issuer checks](https://github.com/superflyad/Developer-handbook/pull/130), [process shutdown](https://github.com/superflyad/Developer-handbook/pull/131), and [persistent volume ownership](https://github.com/superflyad/Developer-handbook/pull/132). | Synthetic attestations exercised distinct issuer and builder policy. Hosted Linux observed orderly SIGTERM handling and an intentional nonzero exit. Replacing the volume consumer preserved the managed volume, discarded instance state, and respected a read-only mount. |
+| 84–87 | [Network paths](https://github.com/superflyad/Developer-handbook/pull/133), [Compose readiness and cleanup](https://github.com/superflyad/Developer-handbook/pull/134), [memory evidence](https://github.com/superflyad/Developer-handbook/pull/135), and [workload authority](https://github.com/superflyad/Developer-handbook/pull/136). | Hosted Linux observed the peer and published host paths, a single Compose initializer, volume retention and removal, the worker's effective memory cap and zero swap, and a runtime OOM report. Process flags and mount metadata confirmed the configured capability, seccomp, and filesystem controls. |
+| 88–89 | [Rollout capacity and readiness](https://github.com/superflyad/Developer-handbook/pull/137) and [release packet consistency](https://github.com/superflyad/Developer-handbook/pull/138). | The offline models reproduced a successful zero-surge update, a capacity stall, delayed availability, and mismatched index, platform, and configuration evidence. They use synthetic data and leave live Kubernetes and registry policy outside the test. |
+
+The [Part VII roadmap](https://github.com/superflyad/Developer-handbook/pull/139) links the cases to their prerequisites and tells readers which observations to retain. The hosted experiments exercised Linux Docker Engine with pinned fixture images. Alternative runtimes, Windows containers, macOS host behavior, and production deployments remain outside their scope.
 
 ## Delivery review after the content audit
 
