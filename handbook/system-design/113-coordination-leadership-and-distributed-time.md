@@ -303,6 +303,110 @@ On uncertainty:
 
 A reconnect is not proof that the old ownership survived. Watch streams can compact or miss history; perform a fresh authoritative read when the contract requires it.
 
+### Practice: rebuild a disconnected watch after compaction
+
+A coordination client last observed a board configuration at an old revision. While it was disconnected, the value changed and the server compacted its event history. Predict whether a new watch can resume at the old revision, and how the client can install the current value without missing a change that happens before its replacement watch starts.
+
+Use Python 3 and [etcd 3.7.5](https://github.com/etcd-io/etcd/releases/tag/v3.7.5) on your `PATH`. The fixture starts its own single-member server with fresh storage and client and peer listeners restricted to loopback. It uses the [etcd HTTP gateway](https://etcd.io/docs/v3.7/dev-guide/api_grpc_gateway/) and stops the server before removing the temporary directory.
+
+```python
+from base64 import b64decode, b64encode
+import json
+from pathlib import Path
+import socket
+import subprocess
+from tempfile import TemporaryDirectory
+from time import sleep
+from urllib.error import URLError
+from urllib.request import Request, urlopen
+
+
+def wire(text):
+    return b64encode(text.encode()).decode()
+
+
+def loopback_urls():
+    with socket.socket() as client, socket.socket() as peer:
+        client.bind(("127.0.0.1", 0))
+        peer.bind(("127.0.0.1", 0))
+        return tuple(f"http://127.0.0.1:{sock.getsockname()[1]}" for sock in (client, peer))
+
+
+def post(endpoint, route, fields):
+    request = Request(
+        endpoint + route,
+        data=json.dumps(fields).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    return urlopen(request, timeout=4)
+
+
+def read(endpoint, route, fields):
+    with post(endpoint, route, fields) as response:
+        return json.load(response)
+
+
+def watch(endpoint, key, revision):
+    with post(endpoint, "/v3/watch", {"create_request": {
+        "key": key, "start_revision": str(revision)
+    }}) as response:
+        for line in response:
+            result = json.loads(line)["result"]
+            if result.get("canceled") or result.get("events"):
+                return result
+    raise AssertionError("The watch ended without a terminal response or an event")
+
+
+with TemporaryDirectory() as directory:
+    client, peer = loopback_urls()
+    path = Path(directory)
+    with (path / "server.log").open("wb") as log:
+        process = subprocess.Popen([
+            "etcd", "--name", "handbook", "--data-dir", str(path / "data"),
+            "--listen-client-urls", client, "--advertise-client-urls", client,
+            "--listen-peer-urls", peer, "--initial-advertise-peer-urls", peer,
+            "--initial-cluster", f"handbook={peer}",
+        ], stdout=log, stderr=subprocess.STDOUT)
+        try:
+            for _ in range(40):
+                try:
+                    with urlopen(client + "/health", timeout=0.25) as response:
+                        if json.load(response)["health"] == "true":
+                            break
+                except (URLError, TimeoutError):
+                    if process.poll() is not None:
+                        raise RuntimeError("etcd exited during startup")
+                sleep(0.1)
+            else:
+                raise RuntimeError("etcd did not become ready")
+
+            key = wire("/handbook/board-mode")
+            prior = read(client, "/v3/kv/put", {"key": key, "value": wire("draft")})
+            current = read(client, "/v3/kv/put", {"key": key, "value": wire("review")})
+            floor = current["header"]["revision"]
+            read(client, "/v3/kv/compaction", {"revision": floor})
+            stopped = watch(client, key, int(prior["header"]["revision"]))
+            assert stopped["canceled"] and stopped["compact_revision"] == floor, stopped
+
+            snapshot = read(client, "/v3/kv/range", {"key": key})
+            assert b64decode(snapshot["kvs"][0]["value"]).decode() == "review"
+            resume = int(snapshot["header"]["revision"]) + 1
+            read(client, "/v3/kv/put", {"key": key, "value": wire("published")})
+            resumed = watch(client, key, resume)
+            event, = resumed["events"]
+            assert int(event["kv"]["mod_revision"]) == resume
+            assert b64decode(event["kv"]["value"]).decode() == "published"
+            print(f"Compacted watch canceled; snapshot and revision {resume} recovered the new value.")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=8)
+```
+
+Retrying the compacted revision cannot recreate removed events. The client instead reads a current snapshot and uses the response header's revision to resume from the next revision. The fixture deliberately writes `published` between the snapshot and the new watch. The watch retrieves that event from retained history. The snapshot establishes current state, while the replacement watch accounts for later changes.
+
+For a real prefix watch, obtain a consistent snapshot of the same key range and publish it to consumers as one new baseline. Handle another compaction during rebuild by repeating the snapshot step. A rebuilt view cannot supply a skipped event history to a consumer that must observe every transition. That consumer needs an appropriate retention and replay contract. See [etcd's watch API](https://etcd.io/docs/v3.7/learning/api/#watch-api) and [API guarantees](https://etcd.io/docs/v3.7/learning/api_guarantees/).
+
 ## 20. Design safe leader reads
 
 A process that believes it is leader may be partitioned from the quorum and stale. Serving reads from it can violate a current-state guarantee.
