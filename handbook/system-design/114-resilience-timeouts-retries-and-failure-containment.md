@@ -77,6 +77,58 @@ Some effects cannot be canceled after commitment. Return an operation identity a
 
 Test cancellation during queue wait, dependency call, local transaction, response loss, and cleanup.
 
+### Practice: observe a permit during cancellation cleanup
+
+A dependency call holds the only permit in a connection pool. The caller's timeout fires while the call is waiting, and the call begins asynchronous cleanup. Predict whether the permit can be borrowed again before cleanup finishes. Also predict when the caller waiting in `asyncio.wait_for` sees the timeout.
+
+Run this Python 3.11 or later fixture. The events let you inspect the exact phase without relying on a race between sleeps. The zero-second timeout deliberately expires a task that has already acquired the permit.
+
+```python
+import asyncio
+
+
+async def dependency(permit, started, cleaning, finish_cleanup):
+    async with permit:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await finish_cleanup.wait()
+
+
+async def main():
+    permit = asyncio.BoundedSemaphore(1)
+    started = asyncio.Event()
+    cleaning = asyncio.Event()
+    finish_cleanup = asyncio.Event()
+    work = asyncio.create_task(dependency(permit, started, cleaning, finish_cleanup))
+    await asyncio.wait_for(started.wait(), timeout=2)
+
+    caller = asyncio.create_task(asyncio.wait_for(work, timeout=0))
+    try:
+        await asyncio.wait_for(cleaning.wait(), timeout=2)
+        assert permit.locked()
+        assert not caller.done()
+        print("Cancellation started; the permit is still held.")
+    finally:
+        finish_cleanup.set()
+
+    try:
+        await caller
+    except TimeoutError:
+        assert work.cancelled()
+        assert not permit.locked()
+        print("Timeout returned; the permit is reusable.")
+    else:
+        raise AssertionError("Expected the deadline to cancel the work")
+
+
+asyncio.run(main())
+```
+
+[`asyncio.wait_for`](https://docs.python.org/3/library/asyncio-task.html#asyncio.wait_for) waits for cancellation to finish, so its elapsed wait can exceed the timeout. The permit in this fixture accurately accounts for the resource through cleanup. In a real dependency pool, consider how long cleanup can take and what evidence shows an interrupted connection is safe to reuse. Measure deadline expiry, cancellation completion, and release as separate events. A caller that returns earlier still needs a component to own unfinished cleanup, and a canceled local task cannot establish the outcome of a remote write.
+
 ## 6. Retry only when another attempt can improve the outcome
 
 A retry is justified when:
@@ -106,6 +158,35 @@ delay_n = random(0, cap_n)
 Bound attempts, maximum delay, and total elapsed time. Respect a trustworthy server retry-after signal within the caller's deadline and policy.
 
 Jitter is not a cure for persistent overload. Admission control and load shedding must reduce total offered work.
+
+### Practice: decide whether Retry-After fits the remaining deadline
+
+An idempotent read gets a temporary HTTP error and a trusted `Retry-After` delay of one second. The client also sampled 250 ms of local backoff. It needs at least 350 ms to make another attempt and return the result. Decide whether to retry if the error arrives 600, 650, or 700 ms into a request with a two-second deadline.
+
+Run this Python 3 fixture. It uses a monotonic timeline relative to the original request start. The HTTP delay has already been parsed and converted to milliseconds.
+
+```python
+def retry_start(now_ms, received_ms, deadline_ms, server_wait_ms, backoff_ms, required_ms):
+    eligible_at = received_ms + max(server_wait_ms, backoff_ms)
+    start = max(now_ms, eligible_at)
+    return start if start + required_ms <= deadline_ms else None
+
+
+def schedule(now, received, server_wait=1_000, local_backoff=250):
+    return retry_start(now, received, 2_000, server_wait, local_backoff, 350)
+
+
+assert schedule(600, 600) == 1_600
+assert schedule(650, 650) == 1_650
+assert schedule(700, 700) is None
+assert schedule(1_700, 600) is None  # Local scheduling delay used the remaining reserve.
+assert schedule(600, 600, server_wait=0, local_backoff=400) == 1_000
+print("Respect the longer delay and skip attempts that cannot fit.")
+```
+
+The 650 ms response is the modeled boundary. The next attempt can start at 1,650 ms and still has the full 350 ms reserve. The 700 ms response would require shortening the server delay or extending the original deadline to make another attempt. Return the available result or failure instead. Recheck remaining time when the delay expires, since queues and scheduling can consume the reserve after the initial decision.
+
+[RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3) defines `Retry-After` as either delay seconds or an HTTP date. [RFC 6585](https://www.rfc-editor.org/rfc/rfc6585.html#section-4) permits it with a `429 Too Many Requests` response. Convert an absolute HTTP date with an explicit clock-skew policy before scheduling on a process's monotonic clock. Apply this timing check after checking that the operation is safe to repeat, retry attempts remain, and the dependency can accept more work.
 
 ## 8. Use retry budgets
 

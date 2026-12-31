@@ -22,6 +22,16 @@ An open-source, systems-first guide to becoming a stronger software engineer. It
 | Understand the teaching method | [How to Use This Handbook](HOW_TO_USE_THIS_HANDBOOK.md) |
 | Download PDF, EPUB, DOCX, HTML, or Markdown | [Latest release](https://github.com/superflyad/Developer-handbook/releases/latest) |
 
+### Try a short practice
+
+Pick the result you want to inspect. Each practice runs against disposable local data.
+
+| What you want to check | Start here |
+| --- | --- |
+| The files passing locally match the snapshot sent for review | [Test the staged Git snapshot](handbook/git/36-a-complete-git-change-lifecycle.md#practice-test-the-files-the-reviewer-will-receive) |
+| A request reached the right service after the connection opened | [Compare HTTP authority on one loopback connection](handbook/networking/63-a-complete-network-troubleshooting-workflow.md#practice-isolate-http-authority-on-one-connection) |
+| An interrupted export leaves the last valid result available to readers | [Rehearse a report publication](handbook/automation/74-idempotency-state-retries-and-recovery.md#practice-publish-only-a-validated-report) |
+
 ## What makes this handbook different
 
 The Developer Handbook is not a command reference or a collection of disconnected tutorials. It develops the mental models that let engineers reason across layers: what a tool is doing, why a system behaves that way, where ownership changes, and how to investigate failures without guessing.
