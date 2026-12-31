@@ -67,7 +67,7 @@ ls -ld -- "draft reports"
 
 ## 5. Retrieve commands instead of reconstructing them
 
-In Bash with Readline, `Ctrl-R` begins reverse incremental history search. Continue typing a distinctive fragment, press `Ctrl-R` again for older matches, edit the selected command, and execute only after reviewing the entire line.
+In Bash with Readline's default Emacs key bindings, `Ctrl-R` begins reverse incremental history search. Type a distinctive fragment, press `Ctrl-R` again for older matches, then review and edit the selected command before running it. See [Readline history commands](https://www.gnu.org/software/bash/manual/html_node/Commands-For-History.html).
 
 Other useful interfaces include:
 
@@ -100,12 +100,12 @@ If a secret reaches history or a process listing, deleting one local line does n
 A disposable workspace turns mistakes into cheap feedback:
 
 ```bash
-scratch=$(mktemp -d)
+scratch=$(mktemp -d) || exit 1
 printf 'scratch=%q\n' "$scratch"
 cd -- "$scratch" || exit 1
 ```
 
-Copy representative, non-sensitive fixtures rather than experimenting on originals. Record enough context to reproduce the observation.
+Copy representative, non-sensitive fixtures into the new directory. Record enough context to reproduce the observation. `mktemp -d` creates the directory and prints its path. Stop if creating or entering the directory fails. See [GNU Coreutils mktemp](https://www.gnu.org/software/coreutils/manual/html_node/mktemp-invocation.html).
 
 Temporary does not mean automatically deleted, private, or backed up. Inspect permissions and define cleanup when the data matters.
 
@@ -139,12 +139,14 @@ Suppose logs use the documented record shape:
 timestamp|service|level|latency_ms
 ```
 
-First inspect raw records:
+First inspect a sample of raw records.
 
 ```bash
 find logs -path 'logs/archive' -prune -o \
   -type f -name '*.log' -exec cat -- {} + | head
 ```
+
+This sample can close the pipe before the producer finishes. Use a separate full traversal when you need to validate completion.
 
 Then select error records:
 
@@ -220,7 +222,7 @@ After validation:
 mv -- report.tmp report.txt
 ```
 
-A same-filesystem rename can provide an atomic name transition. It does not make the preceding analysis correct, replicate the file, or preserve an older version.
+A same-filesystem rename can publish a validated file at one pathname. Save the previous version separately when you need a recovery point. [Chapter 14](14-safe-file-and-directory-operations.md) distinguishes rename visibility from broader storage guarantees.
 
 If readers require stronger guarantees, define ownership, permissions, durability, concurrency, versioning, and rollback explicitly.
 
@@ -254,7 +256,7 @@ In interactive Bash, a subshell can constrain `pipefail` to one workflow:
 )
 ```
 
-Check the status before publication. `pipefail` improves visibility for nonzero stages but cannot detect semantically incomplete data whose commands all returned zero.
+Check the status before publication. With `pipefail`, Bash returns the status of the rightmost failing stage, or zero if all stages succeeded. Check the candidate's content separately. See [Bash pipelines](https://www.gnu.org/software/bash/manual/html_node/Pipelines.html).
 
 Status, structure, and domain invariants are complementary checks.
 
@@ -325,10 +327,11 @@ Do not compress the workflow until no one can audit it. Readability is an operat
 
 ## 19. The capstone fixture
 
-Create a disposable directory on macOS or Linux and add controlled logs:
+Start a Bash session on Linux or macOS. Create a disposable directory and add controlled logs.
 
 ```bash
-workspace=$(mktemp -d)
+workspace=$(mktemp -d) || exit 1
+printf 'practice=%s\n' "$workspace"
 cd -- "$workspace" || exit 1
 mkdir -p logs/archive
 
@@ -348,59 +351,56 @@ cat > logs/archive/old.log <<'EOF'
 EOF
 ```
 
-The contract says archived data is excluded and the pipe character cannot appear inside a field.
+Exclude `logs/archive`. Each active record must have four pipe-delimited fields. The timestamp must be present, service identifiers use ASCII letters, digits, underscores, or hyphens, severity is `INFO`, `WARN`, or `ERROR`, and latency is a nonnegative integer. The report counts error records per service. The fixture supplies independent expected output for the publication check.
 
 ## 20. The capstone workflow
 
-Inspect candidates:
+First check that the active logs are in scope.
 
 ```bash
 find logs -path 'logs/archive' -prune -o \
   -type f -name '*.log' -print
 ```
 
-Build a candidate report:
+You should see `logs/api.log` and `logs/worker.log` in either order. Write down the expected counts from the fixture before running the report.
 
 ```bash
-(
+printf '%s\n' '2 api' '1 worker' > expected-report.txt
+
+build_report() (
   set -o pipefail
+  export LC_ALL=C
   find logs -path 'logs/archive' -prune -o \
-    -type f -name '*.log' -exec cat -- {} + |
-    awk -F'|' '
-      NF != 4 { malformed++; next }
-      $3 == "ERROR" { count[$2]++ }
-      END {
-        if (malformed > 0) exit 2
-        for (service in count) print count[service], service
+    -type f -name '*.log' -exec awk -F'|' '
+      NF != 4 || $1 == "" || $2 !~ /^[a-zA-Z0-9_-]+$/ ||
+          $3 !~ /^(INFO|WARN|ERROR)$/ || $4 !~ /^[0-9]+$/ {
+        printf "%s:%d: malformed log record\n", FILENAME, FNR > "/dev/stderr"
+        invalid = 1
+        next
       }
-    ' |
-    sort -nr > report.tmp
+      $3 == "ERROR" { print $2 }
+      END { if (invalid) exit 2 }
+    ' {} + |
+    awk '{ count[$0]++ } END { for (service in count) print count[service], service }' |
+    sort -k1,1nr -k2,2
 )
+
+publish_fixture_report() (
+  candidate=$(mktemp .report.XXXXXX) || exit 1
+  trap 'rm -f -- "$candidate"' EXIT
+
+  build_report > "$candidate" || exit
+  cmp -- expected-report.txt "$candidate" || exit
+  mv -- "$candidate" report.txt || exit
+  cmp -- expected-report.txt report.txt
+)
+
+publish_fixture_report && cat -- report.txt
 ```
 
-Validate the candidate:
+Each `awk` batch parses files as separate inputs, so a record at the end of one file stays separate from the first record of the next. The second `awk` aggregates service names across all batches. The last stage sorts by descending count and then by service name. See [POSIX find](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/find.html) and [POSIX awk](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/awk.html).
 
-```bash
-test "$(awk '$2 == "api" { print $1 }' report.tmp)" = 2
-test "$(awk '$2 == "worker" { print $1 }' report.tmp)" = 1
-test "$(wc -l < report.tmp)" -eq 2
-```
-
-Then publish and verify:
-
-```bash
-mv -- report.tmp report.txt
-cat report.txt
-```
-
-The expected report is:
-
-```text
-2 api
-1 worker
-```
-
-The `awk` program is intentionally larger than earlier one-liners because malformed-input policy matters. If this workflow becomes operational, it has crossed the threshold for a versioned, tested program.
+The publisher moves the candidate into place only after both the pipeline and the expected-output comparison succeed. Its temporary file is in the destination directory, and its exit handler removes an unpublished candidate. For an operational report, replace the fixture comparison with independent checks that reflect the actual report contract. A valid report with no errors may legitimately be empty.
 
 ## 21. Common misconceptions
 
@@ -511,15 +511,32 @@ integrate every mechanism through short feedback loops
 
 ## Practical Observation
 
-Complete the capstone in Sections 19 and 20. Then introduce each failure separately:
+After the capstone succeeds, save its report and try a malformed record.
 
-1. add a malformed three-field record,
-2. remove read access from one log on a native Unix environment,
-3. rename `logs` so the starting point is absent,
-4. add a service name containing the field delimiter,
-5. pre-create `report.txt` with valuable content.
+```bash
+cp -- report.txt last-good-report.txt
+cp -- logs/api.log valid-api.log
+printf '%s\n' 'bad|api|ERROR' >> logs/api.log
 
-For each case, record whether the workflow returns nonzero, whether `report.tmp` is created, whether the existing report is preserved, and which additional guarantee a production implementation needs.
+if publish_fixture_report; then
+  printf '%s\n' 'unexpected publication of malformed input' >&2
+else
+  printf '%s\n' 'candidate rejected'
+fi
+
+cmp -- last-good-report.txt report.txt
+mv -- valid-api.log logs/api.log
+```
+
+The parser should name `logs/api.log` and the malformed line. The report should remain byte-for-byte equal to the saved copy. Restore the fixture between experiments. Try a missing `logs` directory next, then change one well-formed record so the resulting count disagrees with the expected report. Identify whether each case fails during traversal, parsing, or semantic validation.
+
+## References
+
+- [Readline history commands](https://www.gnu.org/software/bash/manual/html_node/Commands-For-History.html)
+- [Bash pipelines](https://www.gnu.org/software/bash/manual/html_node/Pipelines.html)
+- [GNU Coreutils mktemp](https://www.gnu.org/software/coreutils/manual/html_node/mktemp-invocation.html)
+- [POSIX find](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/find.html)
+- [POSIX awk](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/awk.html)
 
 ## Looking Ahead
 

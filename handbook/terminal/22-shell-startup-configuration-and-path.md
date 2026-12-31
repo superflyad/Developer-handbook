@@ -72,11 +72,11 @@ if test -f "$HOME/.bashrc"; then
 fi
 ```
 
-This is a chosen configuration pattern, not a rule that Bash automatically applies in every mode.
+In this arrangement the login profile loads `~/.bashrc` explicitly. For `bash -l`, Bash also processes login startup files when the shell is noninteractive. See [Bash startup files](https://www.gnu.org/software/bash/manual/html_node/Bash-Startup-Files.html).
 
 ## 4. Non-interactive shells are intentionally different
 
-A Bash process running a script does not normally read interactive `~/.bashrc` in the same way. Bash documents `BASH_ENV` for non-interactive startup, with additional mode and remote-shell details.
+When Bash starts noninteractively to run a local script, it normally expands `BASH_ENV` if set and sources the resulting filename directly. Bash uses the supplied filename without searching `PATH` for it. A shell invoked as `sh` follows different startup rules, and noninteractive Bash started through a remote-shell daemon may read `~/.bashrc`. See [Bash startup files](https://www.gnu.org/software/bash/manual/html_node/Bash-Startup-Files.html).
 
 Do not set `BASH_ENV` casually or rely on interactive aliases inside scripts. Automated execution should declare the environment it needs.
 
@@ -101,7 +101,7 @@ The command text can be identical while startup inputs differ.
 printf '%s\n' "$PATH" | tr ':' '\n'
 ```
 
-When Bash searches for an external command name without a slash, earlier matching directories win.
+When Bash searches `PATH` for an external command, the first matching executable wins. Aliases, functions, builtins, and remembered external paths can affect which command actually runs. A pathname containing a slash selects that path directly. See [Bash command search and execution](https://www.gnu.org/software/bash/manual/html_node/Command-Search-and-Execution.html).
 
 ```text
 PATH=/opt/team/bin:/usr/local/bin:/usr/bin:/bin
@@ -115,13 +115,13 @@ Order is behavior. Adding a directory can replace which implementation a familia
 To prepend one trusted directory:
 
 ```bash
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.local/bin${PATH:+:$PATH}"
 ```
 
 To append:
 
 ```bash
-export PATH="$PATH:$HOME/.local/bin"
+export PATH="${PATH:+$PATH:}$HOME/.local/bin"
 ```
 
 Prepending gives the new directory priority. Appending preserves priority for existing system locations.
@@ -134,7 +134,7 @@ Before changing it, verify:
 - duplication will not grow on repeated sourcing,
 - and the desired precedence is explicit.
 
-An empty path component can mean the current directory in common Unix behavior. Avoid leading, trailing, or doubled separators.
+In Bash an empty `PATH` component means the current directory. The conditional expansions above add a separator only when the previous `PATH` is nonempty. Inspect the previous value for existing leading, trailing, or doubled separators too. See [Bash variables](https://www.gnu.org/software/bash/manual/html_node/Bash-Variables.html).
 
 ## 7. Command caches can preserve an older resolution
 
@@ -147,13 +147,13 @@ hash -r
 command -v tool
 ```
 
-Assigning a new `PATH` clears Bash's remembered command locations, but filesystem changes can still make cached reasoning stale.
+Assigning `PATH` clears Bash's remembered command locations. Installing a new executable into an earlier directory without assigning `PATH` can leave the older executable cached. `type -a` lists alternatives, `hash -t` shows the remembered pathname, and `hash -r` clears the table. See [Bash hash](https://www.gnu.org/software/bash/manual/html_node/Bourne-Shell-Builtins.html).
 
 Always verify the selected command after configuration changes.
 
 ## 8. Aliases are interactive textual conveniences
 
-An alias replaces an initial command token during shell parsing:
+Bash expands eligible aliases when it reads a command. It leaves alias expansion off in noninteractive shells unless `expand_aliases` is enabled. See [Bash aliases](https://www.gnu.org/software/bash/manual/html_node/Aliases.html).
 
 ```bash
 alias ll='ls -la'
@@ -240,7 +240,14 @@ Users often reload a configuration with:
 
 If each load blindly prepends the same directory, `PATH` grows duplicates. If it starts background agents or appends hooks, repeated sourcing can create multiple processes or handlers.
 
-Prefer idempotent initialization or clearly distinguish one-time login work from repeatable interactive setup.
+Guard repeatable additions against duplicates. This example prepends a trusted directory on the first addition and preserves its existing position on later loads.
+
+```bash
+case ":${PATH-}:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) export PATH="$HOME/.local/bin${PATH:+:$PATH}" ;;
+esac
+```
 
 Configuration reload is not always equivalent to starting a fresh shell because old variables, functions, aliases, and options may remain.
 
@@ -249,16 +256,16 @@ Configuration reload is not always equivalent to starting a fresh shell because 
 Bash can start without normal startup files:
 
 ```bash
-bash --noprofile --norc
+env -u BASH_ENV -u ENV bash --noprofile --norc -i
 ```
 
-This provides a clean diagnostic shell when configuration prevents ordinary startup. From there, inspect files and introduce sections incrementally.
+The options skip normal login profiles and interactive startup files. The environment still carries inherited values such as `PATH`. Compare those values separately from any state created by startup code. See [Invoking Bash](https://www.gnu.org/software/bash/manual/html_node/Invoking-Bash.html).
 
 Other useful techniques include:
 
 ```bash
 bash -n ~/.bashrc
-bash -x --noprofile --rcfile ~/.bashrc -i
+bash --noprofile --rcfile "$HOME/.bashrc" -ix
 ```
 
 `bash -n` checks shell syntax without executing commands, though it cannot prove runtime correctness. Trace mode can expose sensitive expanded values, so capture and share traces cautiously.
@@ -282,9 +289,7 @@ This is the same controlled-experiment method used for application debugging.
 
 Modern macOS commonly uses Zsh as the default login shell. Zsh has its own startup-file sequence and configuration conventions. Bash installed separately can have a different version and location from the system Bash.
 
-Do not paste Bash startup instructions into `.zshrc` merely because some individual commands look similar. Identify the actual shell and consult its documentation.
-
-Likewise, Fish intentionally differs from POSIX shell syntax, and PowerShell profiles are PowerShell scripts selected by host and user scope.
+For Zsh, check `ZDOTDIR` and the login and interactive modes before choosing a file. For PowerShell, inspect `$PROFILE` in the specific host that has the problem. It exposes profile paths that depend on the host and user scope. See [Zsh startup files](https://zsh.sourceforge.io/Doc/Release/Files.html) and [PowerShell profiles](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_profiles).
 
 ## 18. Common misconceptions
 
@@ -372,16 +377,42 @@ Small reproducible configuration reduces startup latency, machine drift, and tim
 
 ## Practical Observation
 
-Without editing your configuration, open Bash and record:
+Predict which child shell reads an explicit interactive startup file, which reads `BASH_ENV`, and which only inherits an exported value. Run the comparison from Bash. It uses new fixture files and leaves your startup files alone.
 
 ```bash
-printf 'flags=%s\n' "$-"
-printf 'login='; shopt -q login_shell && printf 'yes\n' || printf 'no\n'
-printf '%s\n' "$PATH" | tr ':' '\n'
-type -a git
+(
+  set -eu
+  practice=$(mktemp -d)
+  printf 'practice=%s\n' "$practice"
+
+  printf '%s\n' 'printf "%s\n" "read interactive startup"' > "$practice/bashrc"
+  printf '%s\n' 'printf "%s\n" "read BASH_ENV"' > "$practice/script-env"
+  export INHERITED=visible
+
+  BASH_ENV="$practice/script-env" \
+    HISTFILE=/dev/null bash --noprofile --rcfile "$practice/bashrc" -ic 'printf "%s\n" "interactive: $INHERITED"'
+  BASH_ENV="$practice/script-env" \
+    bash --noprofile --norc -c 'printf "%s\n" "noninteractive: $INHERITED"'
+  env -u BASH_ENV \
+    bash --noprofile --norc -c 'printf "%s\n" "startup skipped: $INHERITED"'
+
+  rm -- "$practice/bashrc" "$practice/script-env"
+  rmdir -- "$practice"
+)
 ```
 
-Predict which Bash startup files apply to that mode. Then start `bash --noprofile --norc`, repeat the observations, and explain every difference you can attribute to inherited environment versus startup code.
+The first shell reads the supplied interactive startup file. The second reads `BASH_ENV` even though `--noprofile` and `--norc` were passed. The third receives no `BASH_ENV` and all three inherit `INHERITED`. If you run the example without a terminal, the interactive child may report that job control is unavailable.
+
+## References
+
+- [Bash startup files](https://www.gnu.org/software/bash/manual/html_node/Bash-Startup-Files.html)
+- [Invoking Bash](https://www.gnu.org/software/bash/manual/html_node/Invoking-Bash.html)
+- [Bash command search and execution](https://www.gnu.org/software/bash/manual/html_node/Command-Search-and-Execution.html)
+- [Bash variables](https://www.gnu.org/software/bash/manual/html_node/Bash-Variables.html)
+- [Bash builtins, including hash](https://www.gnu.org/software/bash/manual/html_node/Bourne-Shell-Builtins.html)
+- [Bash aliases](https://www.gnu.org/software/bash/manual/html_node/Aliases.html)
+- [Zsh startup files](https://zsh.sourceforge.io/Doc/Release/Files.html)
+- [PowerShell profiles](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_profiles)
 
 ## Looking Ahead
 
