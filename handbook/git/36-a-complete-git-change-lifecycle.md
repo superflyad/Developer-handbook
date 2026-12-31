@@ -224,6 +224,68 @@ It catches mistakes at the smallest boundary and gives a known recovery path bef
 
 Run the lab once as written in a disposable directory. Then draw the commit graph just before the conflict, after the feature merge, after the squash integration, and after the revert. At each point, name the value in `config.txt` for the author feature, reviewer `main`, and bare remote `main`. If any answer surprises you, use `git show`, `git status`, and `git log --graph` to locate the transition you misunderstood.
 
+### Practice: test the files the reviewer will receive
+
+Suppose your change has a passing check after a fix, but the fix was never staged. Predict what a reviewer would see from the staged files. Run this in Python 3.11 or later with Git on `PATH`. The script uses a disposable repository and exports the stage into new directories.
+
+```python
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+CHECK = """
+from pathlib import Path
+
+count = Path("count.txt").read_text(encoding="utf-8").strip()
+if count != "4":
+    raise SystemExit(f"expected count 4, got {count}")
+"""
+
+
+def test(directory):
+    return subprocess.run(
+        [sys.executable, "check_report.py"], cwd=directory,
+        text=True, capture_output=True, timeout=5,
+    )
+
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    repo = root / "repo"
+    repo.mkdir()
+    count_file = repo / "count.txt"
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), *args], text=True, timeout=10,
+        ).strip()
+
+    def export_index(name):
+        target = root / name
+        target.mkdir()
+        git("checkout-index", "--all", f"--prefix={target.as_posix()}/")
+        return target
+
+    git("init", "--quiet")
+    (repo / "check_report.py").write_text(CHECK, encoding="utf-8")
+    count_file.write_text("3", encoding="utf-8")
+    git("add", "--", "check_report.py", "count.txt")
+
+    count_file.write_text("4", encoding="utf-8")
+    bad_tree = git("write-tree")
+    assert test(repo).returncode == 0
+    first = test(export_index("first-candidate"))
+    assert first.returncode == 1 and first.stderr.strip() == "expected count 4, got 3"
+
+    git("add", "--", "count.txt")
+    good_tree = git("write-tree")
+    assert bad_tree != good_tree and test(export_index("second-candidate")).returncode == 0
+    print("worktree passed, first candidate failed, second candidate passed")
+```
+
+[Git's checkout-index manual](https://git-scm.com/docs/git-checkout-index) shows why the trailing slash in `--prefix` matters when exporting to a directory. [Git write-tree](https://git-scm.com/docs/git-write-tree) records a tree from the index. For this fixture, the tree ID identifies which candidate the check inspected, even when the local files differ. For a project whose check needs history, submodules, or generated dependencies, use the [CI lifecycle](../automation/77-a-complete-ci-cd-automation-lifecycle.md) to test a clean checkout of the exact proposed commit with those inputs present.
+
 ## Looking Ahead
 
 Part III established a model for recording, sharing, integrating, and recovering changes. Later parts apply the same discipline to filesystems, operating systems, networks, and software delivery: identify state and ownership, observe the boundary, then change one thing with a way back.

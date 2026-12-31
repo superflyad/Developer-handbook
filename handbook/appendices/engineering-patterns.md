@@ -115,6 +115,42 @@ An authorization policy can be evaluated separately from HTTP routing, but enfor
 
 [Layered Systems](#layered-systems), [Identity Before Authority](#identity-before-authority), and [Explicit State and Ownership](#explicit-state-and-ownership).
 
+### Practice: change the delivery mode without changing policy
+
+A reporting tool gains a dry-run mode. Its acceptance rule still rejects oversized batches. Check the decision and the publication call independently. Run the fixture in Python 3.11 or later.
+
+```python
+from unittest.mock import Mock
+
+
+def decide(record_count):
+    return "accepted" if 1 <= record_count <= 100 else "rejected"
+
+
+def process(report_id, record_count, *, apply, publish):
+    decision = decide(record_count)
+    if apply and decision == "accepted":
+        publish(report_id)
+    return decision
+
+
+for record_count, expected in ((20, "accepted"), (101, "rejected")):
+    writer = Mock()
+    preview = process("r17", record_count, apply=False, publish=writer)
+    writer.assert_not_called()
+
+    result = process("r17", record_count, apply=True, publish=writer)
+    assert result == preview == expected
+    if expected == "accepted":
+        writer.assert_called_once_with("r17")
+    else:
+        writer.assert_not_called()
+
+    print(record_count, result, "writer calls", writer.call_count)
+```
+
+[Python's mock assertions](https://docs.python.org/3.14/library/unittest.mock.html#unittest.mock.Mock.assert_not_called) let the test observe the attempted effect without calling a real publisher. The review has separate questions about the decision and the effect. Carry the decision fixtures forward when the product rule changes. Carry the call assertions forward when the delivery mechanism changes. Use the [automation testing chapter](../automation/73-testing-linting-and-type-checking-automation.md) to add a separate integration check for the actual publisher.
+
 ## Composition over Complexity
 
 ### Intent
@@ -200,6 +236,43 @@ Prefer additive evolution when semantics remain compatible. Test consumers again
 ### Related patterns
 
 [Composition over Complexity](#composition-over-complexity), [Convention over Unnecessary Configuration](#convention-over-unnecessary-configuration), and [Explicit State and Ownership](#explicit-state-and-ownership).
+
+### Practice: check compatibility from the reader's side
+
+A report producer proposes adding an optional field to a CSV export. Before approving it, check existing consumers against the proposed output. One consumer unpacks two fields in order. The other requests two named columns. Run Python 3.11 or later to compare both contracts.
+
+```python
+import csv
+import io
+
+current = "task_id,status\nr17,ready\n"
+expanded = "task_id,status,owner\nr17,ready,team-a\n"
+renamed = "run_id,status,owner\nr17,ready,team-a\n"
+
+
+def positional(report):
+    rows = csv.reader(io.StringIO(report))
+    next(rows)
+    task_id, status = next(rows)
+    return task_id, status
+
+
+def by_name(report):
+    row = next(csv.DictReader(io.StringIO(report)))
+    return row["task_id"], row["status"]
+
+
+for name, report in (("current", current), ("expanded", expanded), ("renamed", renamed)):
+    for reader in (positional, by_name):
+        try:
+            print(name, reader.__name__, reader(report))
+        except (ValueError, KeyError) as error:
+            print(name, reader.__name__, type(error).__name__)
+```
+
+Both consumers read the current report. Adding a column breaks the positional consumer, and the named consumer still returns `("r17", "ready")`. Renaming `task_id` breaks the named consumer too. [Python's CSV documentation](https://docs.python.org/3.14/library/csv.html#csv.DictReader) describes how `DictReader` uses the initial row for field names when none are supplied.
+
+Use [Interfaces, Contracts, and Evolution](../system-design/107-interfaces-contracts-and-evolution.md) to state the compatibility promise. If the positional reader is supported, keep the old output available or coordinate its upgrade before releasing the added field. Keep both fixtures in the producer's checks and record which consumers each fixture represents.
 
 ## Least Privilege
 
@@ -465,6 +538,53 @@ Containment includes security: tenant scope, least privilege, network boundaries
 
 [Least Privilege](#least-privilege), [Explicit State and Ownership](#explicit-state-and-ownership), and [Layered Systems](#layered-systems).
 
+### Practice: bound a local helper call
+
+A report command calls a helper. Give the helper a short completion budget and treat a timeout as a failed attempt before publication. This Python 3.11+ exercise uses a direct Python child and a temporary report.
+
+```python
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+HELPER = """
+import sys
+import time
+
+if sys.argv[1] == "stalled":
+    time.sleep(20)
+print("report r18")
+"""
+
+
+def refresh(report, mode):
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-c", HELPER, mode],
+            capture_output=True, text=True, check=True, timeout=2,
+        )
+    except subprocess.TimeoutExpired:
+        return "timed out"
+
+    report.write_text(completed.stdout, encoding="utf-8")
+    return "published"
+
+
+with TemporaryDirectory() as directory:
+    report = Path(directory) / "report.txt"
+    report.write_text("report r17\n", encoding="utf-8")
+    stalled = refresh(report, "stalled")
+    assert stalled == "timed out" and report.read_text(encoding="utf-8") == "report r17\n"
+    print(stalled, report.read_text(encoding="utf-8").strip())
+
+    recovered = refresh(report, "normal")
+    assert recovered == "published" and report.read_text(encoding="utf-8") == "report r18\n"
+    print(recovered, report.read_text(encoding="utf-8").strip())
+```
+
+[Python documents the `subprocess.run` timeout](https://docs.python.org/3.14/library/subprocess.html#subprocess.run) and the wait for the terminated direct child. Process creation may add time before the timeout can be applied. This fixture observes one subprocess and reads the report after each call. If a real helper starts descendants, determine their lifecycle separately. If readers open the report during publication, add the [interrupted publication test](#using-the-patterns-together) for the writer. Use [resilience and timeout budgets](../system-design/114-resilience-timeouts-retries-and-failure-containment.md) to choose where this call fits in the caller's wider deadline.
+
 ## Convention over Unnecessary Configuration
 
 ### Intent
@@ -578,6 +698,25 @@ A useful review sequence is:
 The sequence is not mandatory. It reveals dependencies between patterns. Automating before state and ownership are explicit scales ambiguity. Granting privilege before identity is established authorizes the wrong subject. Composing components before interfaces are stable spreads implementation detail. Adding configuration before a convention is tested distributes the design burden to every user.
 
 When a pattern conflicts with another, make the tradeoff explicit. A stable interface may preserve a poor convention temporarily while a migration proceeds. Failure containment may require rejecting work that composition could technically accept. Least privilege may add operational steps that automation must safely carry. The goal is not pattern purity; it is a system whose choices, boundaries, and consequences can be understood and defended.
+
+### Practice: review a proposed publication change
+
+A team wants to replace a manual report export with a scheduled job. Readers open the report through a stable link. The proposal updates that link as soon as the job creates a candidate file, then validates the report. The reporting team requires the last valid report to remain available when an export fails.
+
+Use [Stable Interfaces](#stable-interfaces) to state what a reader can rely on. Use [Explicit State and Ownership](#explicit-state-and-ownership) to identify who can publish and which candidate belongs to which run. Use [Failure Containment](#failure-containment) to decide what readers should see when generation stops partway through.
+
+For a tabletop review, start with published report `r17`. Have the fixture for `r18` expect two data rows, then pause after it writes the first. Try one run that continues to success and another that ends with the partial candidate. Follow the link as a reader at each step.
+
+| Evidence to collect | What would support approval |
+| --- | --- |
+| The exporter revision, visible report identifier, and validation result from a successful run | The stable link opens the validated two-row `r18` |
+| A read through the stable link while generation is paused | The prior validated `r17` still opens |
+| A failed validation followed by another run with the same invalid inputs | Both attempts record failure and leave the stable link on `r17` |
+| Reads through the stable link during the actual publication step | Each read opens a complete `r17` or a complete `r18` |
+
+Write one review decision using the requirement, the observed behavior, and the condition for approval. A decision for the proposal as written could require holding the candidate outside the reader path and changing the link after validation. The team still needs to test reads during that change using its publication mechanism.
+
+Use [Idempotency, State, Retries, and Recovery](../automation/74-idempotency-state-retries-and-recovery.md) to specify the repeat run. Use [Reproducing Failures and Building Minimal Cases](../observability/119-reproducing-failures-and-building-minimal-cases.md) to capture the smallest fixture that distinguishes a partially written candidate from a complete report. Include the publication owner and the exact observations in the review so another developer can repeat it.
 
 ## Appendix review checklist
 
