@@ -704,7 +704,7 @@ Store evidence where release operators can retrieve it after the build worker an
 
 ## 26. Validate release records as data
 
-This standard-library model makes several release invariants executable. It does not sign artifacts or query a registry; it validates that a packet consistently names immutable evidence and an observed runtime.
+The following standard-library model checks whether a release packet consistently names the approved index and its selected platform image. Feed it the digests from the registry check, the platform resolution, and the workload observation. An OCI index points to platform manifests, and a platform manifest points to an image configuration. The expected configuration digest is separate from the digest of the resolved deployment settings. [OCI image index](https://github.com/opencontainers/image-spec/blob/v1.1.1/image-index.md) · [OCI image manifest](https://github.com/opencontainers/image-spec/blob/v1.1.1/manifest.md).
 
 Save as `test_release_packet.py`:
 
@@ -718,29 +718,34 @@ import re
 import unittest
 
 
-HEX = re.compile(r"^[0-9a-f]{40,64}$")
+GIT_OBJECT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
 @dataclass(frozen=True)
 class ReleasePacket:
     source_revision: str
-    image_digest: str
+    index_digest: str
+    platform_manifest_digest: str
+    image_config_digest: str
     provenance_digest: str
     sbom_digest: str
     runtime_config_digest: str
     tests_passed: bool
     policy_passed: bool
     signature_verified: bool
-    observed_runtime_digest: str | None = None
+    observed_platform_manifest_digest: str | None = None
+    observed_image_config_digest: str | None = None
     rollback_from: str | None = None
     retired_digest: str | None = None
 
     def validate_candidate(self) -> None:
-        if not HEX.fullmatch(self.source_revision):
-            raise ValueError("source revision must be immutable hexadecimal identity")
+        if not GIT_OBJECT_ID.fullmatch(self.source_revision):
+            raise ValueError("source revision must be a full Git object ID")
         for name in (
-            "image_digest",
+            "index_digest",
+            "platform_manifest_digest",
+            "image_config_digest",
             "provenance_digest",
             "sbom_digest",
             "runtime_config_digest",
@@ -752,20 +757,22 @@ class ReleasePacket:
             "policy": self.policy_passed,
             "signature": self.signature_verified,
         }
-        failed = sorted(name for name, passed in gates.items() if not passed)
+        failed = sorted(name for name, passed in gates.items() if passed is not True)
         if failed:
             raise ValueError(f"release gates failed: {', '.join(failed)}")
 
     def validate_deployment(self) -> None:
         self.validate_candidate()
-        if self.observed_runtime_digest != self.image_digest:
-            raise ValueError("observed runtime digest differs from approved digest")
+        if self.observed_platform_manifest_digest != self.platform_manifest_digest:
+            raise ValueError("observed platform manifest differs from approved manifest")
+        if self.observed_image_config_digest != self.image_config_digest:
+            raise ValueError("observed image configuration differs from approved configuration")
 
     def validate_rollback(self) -> None:
         self.validate_deployment()
         if not self.rollback_from or not DIGEST.fullmatch(self.rollback_from):
             raise ValueError("rollback must identify the replaced digest")
-        if self.rollback_from == self.image_digest:
+        if self.rollback_from == self.index_digest:
             raise ValueError("rollback target must differ from replaced digest")
         if self.retired_digest != self.rollback_from:
             raise ValueError("replaced digest lacks retirement evidence")
@@ -787,7 +794,9 @@ class ReleasePacketTests(unittest.TestCase):
     def candidate(self) -> ReleasePacket:
         return ReleasePacket(
             source_revision="a" * 40,
-            image_digest=digest("1"),
+            index_digest=digest("1"),
+            platform_manifest_digest=digest("5"),
+            image_config_digest=digest("6"),
             provenance_digest=digest("2"),
             sbom_digest=digest("3"),
             runtime_config_digest=digest("4"),
@@ -799,30 +808,48 @@ class ReleasePacketTests(unittest.TestCase):
     def test_verified_deployment_matches_approved_digest(self) -> None:
         packet = replace(
             self.candidate(),
-            observed_runtime_digest=digest("1"),
+            observed_platform_manifest_digest=digest("5"),
+            observed_image_config_digest=digest("6"),
         )
         packet.validate_deployment()
         self.assertRegex(packet.evidence_digest(), DIGEST)
 
     def test_tag_or_missing_gate_cannot_be_promoted(self) -> None:
         with self.assertRaisesRegex(ValueError, "sha256"):
-            replace(self.candidate(), image_digest="release-latest").validate_candidate()
+            replace(self.candidate(), index_digest="release-latest").validate_candidate()
         with self.assertRaisesRegex(ValueError, "policy"):
             replace(self.candidate(), policy_passed=False).validate_candidate()
+        with self.assertRaisesRegex(ValueError, "policy"):
+            replace(self.candidate(), policy_passed="false").validate_candidate()
+        with self.assertRaisesRegex(ValueError, "full Git object ID"):
+            replace(self.candidate(), source_revision="a" * 41).validate_candidate()
 
-    def test_runtime_drift_is_rejected(self) -> None:
+    def test_another_platform_manifest_is_rejected(self) -> None:
         packet = replace(
             self.candidate(),
-            observed_runtime_digest=digest("9"),
+            observed_platform_manifest_digest=digest("9"),
+            observed_image_config_digest=digest("6"),
         )
-        with self.assertRaisesRegex(ValueError, "differs"):
+        with self.assertRaisesRegex(ValueError, "platform manifest differs"):
+            packet.validate_deployment()
+
+    def test_index_digest_cannot_stand_in_for_workload_configuration(self) -> None:
+        packet = replace(
+            self.candidate(),
+            observed_platform_manifest_digest=digest("5"),
+            observed_image_config_digest=digest("1"),
+        )
+        with self.assertRaisesRegex(ValueError, "image configuration differs"):
             packet.validate_deployment()
 
     def test_rollback_requires_retirement_of_replaced_digest(self) -> None:
         packet = replace(
             self.candidate(),
-            image_digest=digest("5"),
-            observed_runtime_digest=digest("5"),
+            index_digest=digest("7"),
+            platform_manifest_digest=digest("8"),
+            image_config_digest=digest("9"),
+            observed_platform_manifest_digest=digest("8"),
+            observed_image_config_digest=digest("9"),
             rollback_from=digest("1"),
             retired_digest=digest("1"),
         )
@@ -844,6 +871,8 @@ python -m unittest -v test_release_packet.py
 ```
 
 The packet digest detects accidental record changes; it does not authenticate the author. Sign or store release records in an authenticated append-only system according to the threat model.
+
+In a real release record, name the platform alongside the manifest and retain the registry evidence linking that manifest to the approved index. Record what the runtime API actually returned, then compare it to the expected identity at the same layer. This model checks consistency after those lookups. It neither verifies attestations nor establishes that a declared retirement action happened.
 
 ## 27. Make CI prove, not merely perform, the workflow
 
@@ -960,6 +989,60 @@ It prevents duplicate rebuilds, untraceable tags, unsafe emergency privilege, un
 ## Practical Observation
 
 Run the application and release-packet tests locally. On an approved disposable engine, perform candidate build, scan, Compose validation, loopback acceptance, replacement, and cleanup with unique names. Use a local registry or isolated private repository for attestation tests; do not push this example to a public namespace. Record every artifact identity and every unexecuted platform-specific gate honestly.
+
+### Practice: prove the release target includes its test stage
+
+A test stage appears in the Dockerfile. Does the release target depend on it? This fixture starts with an empty payload that would fail the test stage. Run it on a disposable Linux Docker host with Buildx and Python 3.11 or later. The lab may pull the BusyBox base and exports local files.
+
+```python
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+DOCKERFILE = """
+FROM busybox:1.37.0 AS verified
+COPY payload.txt /payload.txt
+RUN test -s /payload.txt
+
+FROM scratch AS unchecked
+COPY payload.txt /payload.txt
+
+FROM scratch AS checked
+COPY --from=verified /payload.txt /payload.txt
+"""
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    context = root / "context"
+    context.mkdir()
+    (context / "Dockerfile").write_text(DOCKERFILE, encoding="utf-8")
+    payload = context / "payload.txt"
+    payload.write_bytes(b"")
+
+    def build(target, output):
+        return subprocess.run(
+            ["docker", "buildx", "build", "--no-cache", "--progress=plain", "--network=none",
+             "--target", target, "--output", f"type=local,dest={output}", str(context)],
+            capture_output=True, text=True, timeout=120,
+        )
+
+    first = build("unchecked", root / "unchecked")
+    assert first.returncode == 0, first.stderr
+    assert (root / "unchecked" / "payload.txt").read_bytes() == b""
+
+    rejected = build("checked", root / "rejected")
+    assert rejected.returncode != 0 and "test -s /payload.txt" in rejected.stderr, rejected.stderr
+    assert "exit code: 1" in rejected.stderr, rejected.stderr
+    assert not (root / "rejected" / "payload.txt").exists()
+
+    payload.write_bytes(b"verified content\n")
+    repaired = build("checked", root / "repaired")
+    assert repaired.returncode == 0, repaired.stderr
+    assert (root / "repaired" / "payload.txt").read_bytes() == b"verified content\n"
+    print("unchecked exported empty, checked rejected empty, checked exported valid")
+```
+
+[Docker describes how BuildKit follows stage dependencies](https://docs.docker.com/build/building/multi-stage/#differences-between-legacy-builder-and-buildkit). The `COPY --from=verified` instruction creates the dependency in this fixture. Apply the same check to a real [CI publication workflow](../automation/77-a-complete-ci-cd-automation-lifecycle.md). Identify which test covers the shipped target and which observed failure would block publication. Keep that evidence with the candidate built for release.
 
 ## Looking Ahead
 
