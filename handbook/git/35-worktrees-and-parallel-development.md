@@ -47,7 +47,7 @@ Dependencies can still interact. Two worktrees may share external resources such
 git status --short
 git stash push -m "pause for review"
 git stash list
-git stash show --stat stash@{0}
+git stash show --stat 'stash@{0}'
 ```
 
 Only do this when the changes are understood and you intend to return to them soon. A stash is repository-local and its stack is shared across linked worktrees; it is easy to apply the wrong entry in the wrong place. It is not a remote backup or a durable task tracker. A small WIP commit on a private branch is often clearer for work that must survive days or be handed to someone else.
@@ -123,7 +123,43 @@ It avoids repeated branch-switch friction, accidental mixed commits, and lost co
 
 ## Practical Observation
 
-In a disposable repository, make a second worktree with the commands above. Edit a file in `second-task` without committing and confirm the primary worktree's `git status` remains clean. Commit in the second worktree and observe the branch in `git log --all` from the first. After integrating it, verify the linked worktree is clean and remove its exact directory with `git worktree remove`.
+Run this in Bash or Git Bash. Both checkouts are created inside a new temporary directory.
+
+```bash
+lab=$(mktemp -d)
+git init -q -b main "$lab/primary"
+cd -- "$lab/primary" || exit 1
+git config --local user.name 'Handbook Lab'
+git config --local user.email handbook@example.invalid
+git config --local commit.gpgSign false
+printf '%s\n' 'original' > note.txt
+git add -- note.txt
+git commit -qm 'Add note'
+git worktree add -b task/second "$lab/second-task" main
+
+printf '%s\n' 'second task' > "$lab/second-task/note.txt"
+git -C "$lab/second-task" add -- note.txt
+git status --short
+git -C "$lab/second-task" status --short
+git show :note.txt
+git -C "$lab/second-task" show :note.txt
+```
+
+The primary status is empty and the linked status shows a staged edit. The two `show` commands read different index contents for the same path. Now commit from the linked worktree and inspect the branch and file from the primary directory.
+
+```bash
+git -C "$lab/second-task" commit -qm 'Update note'
+git log -1 --oneline task/second
+cat note.txt
+git merge --ff-only task/second
+cat note.txt
+git -C "$lab/second-task" status --short
+git worktree remove "$lab/second-task"
+git worktree list
+git branch --list task/second
+```
+
+The primary worktree sees the new commit through the shared branch ref immediately. Its file still contains `original` until the fast-forward. The final listing shows only the primary worktree, and the branch listing still contains `task/second`.
 
 ## Looking Ahead
 
