@@ -515,7 +515,7 @@ YAML
 compose config --quiet
 compose config --services
 compose up --detach --wait --wait-timeout 60 api
-compose run --rm --interactive=false -T client </dev/null
+compose run --rm --no-deps --interactive=false -T client </dev/null
 
 published=$(compose port api 8080)
 if [[ ! $published =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
@@ -544,7 +544,7 @@ docker volume inspect "$volume" >/dev/null
 printf 'volume-retained-after-down=%s\n' "$volume"
 ```
 
-The optional `inspector` stays absent from the default run. The one-off client runs with stdin closed and uses no terminal, so the lab can run from a script. It reaches `api:8080` through the project network, while the host uses the published loopback endpoint. Both requests must return the bytes written by the initializer.
+The optional `inspector` stays absent from the default run. The one-off client leaves the already-converged services alone and closes shell input so the lab can run unattended. It reaches `api:8080` through the project network, while the host uses the published loopback endpoint. Both requests must return the bytes written by the initializer.
 
 Ordinary `down` removes the service containers and network while leaving the observed volume in place. The exit trap then removes that disposable volume under the generated project name. The lab reuses its approved local image.
 
