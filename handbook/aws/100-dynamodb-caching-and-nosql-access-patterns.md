@@ -224,19 +224,15 @@ Use Streams for projections, search indexing, notifications, audit enrichment, a
 
 ## 17. Global tables add multi-Region conflict semantics
 
-Global tables replicate DynamoDB data among Regions. Current service modes include multi-Region eventual consistency and supported multi-Region strong-consistency configurations with distinct requirements.
+| Decision | Multi-Region eventual consistency (MREC) | Multi-Region strong consistency (MRSC) |
+| --- | --- | --- |
+| Read after a write in another Region | Replication is asynchronous. A strong read in Region B checks the state of its replica, which may still be missing a write from Region A. | A supported strongly consistent read from any replica includes prior successful writes from the participating Regions. The read must explicitly request strong consistency. GSI reads remain eventual. |
+| Coordinate writes | Concurrent changes to the same item converge using last-writer-wins conflict resolution. Local transaction effects may reach other Regions at different times. | A successful write is synchronously replicated to at least one other participant. Plan for conflicts, latency, and replica isolation. DynamoDB transactions are unavailable in this mode. |
+| Choose layouts and supporting features | Review the replica topology, TTL cleanup, and replicated write cost against the workload. | Choose three supported Regions, with either three replicas or two replicas and a witness. Application requests use the replicas. TTL and local secondary indexes are unavailable. |
 
-Before multi-active writes, define:
+[DynamoDB read consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html) · [Global tables core concepts](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-CoreConcepts.html) · [MRSC configuration and limitations](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/global-tables-mrsc.html).
 
-- home Region or write-anywhere behavior;
-- conflicting concurrent updates;
-- conditional-write and optimistic-lock expectations;
-- TTL and stream processing per Region;
-- routing and failback;
-- replicated capacity and cost;
-- Regional isolation behavior.
-
-In last-writer-wins eventual configurations, an application version attribute does not by itself prevent another Region's concurrent write from winning later. Model conflict at the business level or constrain write ownership.
+Before accepting active writes in multiple Regions, declare where each operation can execute, what happens when another Region is unavailable, and how to reconcile competing business updates. In MREC, a local version attribute does not by itself constrain concurrent writes applied asynchronously from another replica. Keep controls around write ownership or reconciliation at the business boundary.
 
 ## 18. Caching changes the consistency contract
 
@@ -336,7 +332,7 @@ Record expected response, bounded retry, reconciliation, data-loss tolerance, re
 
 ## 24. Validate an access-pattern catalog
 
-This standard-library lab rejects unbounded and inconsistent production patterns before they become infrastructure.
+This standard-library lab checks local access paths, item bounds, and the chosen table consistency mode. A read requiring the latest committed value across Regions needs a supported strong table read on MRSC. The checker models the access requirement and a few incompatible features. Region selection, quotas, application routing, and measured data-plane behavior require their own evidence.
 
 ```python
 from __future__ import annotations
@@ -356,6 +352,7 @@ class AccessPattern:
     max_items_per_request: int
     peak_requests_per_key_second: int
     cache: str = "none"
+    requires_latest_across_regions: bool = False
 
     def validate(self) -> None:
         if self.operation not in {"get", "query", "put", "update", "transaction"}:
@@ -380,6 +377,8 @@ class AccessPattern:
 class TableContract:
     capacity_mode: str
     point_in_time_recovery: bool
+    table_mode: str
+    ttl_enabled: bool
     ttl_is_only_cleanup: bool
     stream_consumers_idempotent: bool
     patterns: tuple[AccessPattern, ...]
@@ -389,6 +388,10 @@ class TableContract:
             raise ValueError("capacity mode must be explicit")
         if not self.point_in_time_recovery:
             raise ValueError("point-in-time recovery is required")
+        if self.table_mode not in {"single-region", "MREC", "MRSC"}:
+            raise ValueError("table consistency mode must be explicit")
+        if self.table_mode == "MRSC" and self.ttl_enabled:
+            raise ValueError("MRSC does not support TTL")
         if not self.ttl_is_only_cleanup:
             raise ValueError("TTL cannot enforce precise business expiry")
         if not self.stream_consumers_idempotent:
@@ -400,11 +403,23 @@ class TableContract:
             raise ValueError("access pattern names must be unique")
         for pattern in self.patterns:
             pattern.validate()
+            if self.table_mode == "MRSC" and (
+                pattern.operation == "transaction" or pattern.index.startswith("lsi:")
+            ):
+                raise ValueError(f"{pattern.name}: MRSC does not support transactions or LSIs")
+            if pattern.requires_latest_across_regions and (
+                self.table_mode != "MRSC"
+                or pattern.operation not in {"get", "query"}
+                or pattern.index != "table"
+                or pattern.consistency != "strong"
+            ):
+                raise ValueError(f"{pattern.name}: latest across Regions needs a strong MRSC table read")
 ```
 
 Tests exercise the principal modeling failures:
 
 ```python
+from dataclasses import replace
 import unittest
 
 from dynamodb_contract import AccessPattern, TableContract
@@ -414,6 +429,8 @@ def valid_contract() -> TableContract:
     return TableContract(
         capacity_mode="on-demand",
         point_in_time_recovery=True,
+        table_mode="single-region",
+        ttl_enabled=True,
         ttl_is_only_cleanup=True,
         stream_consumers_idempotent=True,
         patterns=(
@@ -458,6 +475,30 @@ class TableContractTests(unittest.TestCase):
         broken = TableContract(**{**contract.__dict__, "patterns": (pattern,)})
         with self.assertRaisesRegex(ValueError, "DAX cache requires eventual"):
             broken.validate()
+
+    def test_mrec_strong_read_does_not_satisfy_cross_region_latest(self) -> None:
+        contract = valid_contract()
+        required = replace(contract.patterns[0], requires_latest_across_regions=True)
+        with self.assertRaisesRegex(ValueError, "strong MRSC table read"):
+            replace(contract, table_mode="MREC", patterns=(required,)).validate()
+
+    def test_mrsc_requires_explicit_strong_read_for_cross_region_latest(self) -> None:
+        contract = valid_contract()
+        required = replace(contract.patterns[0], requires_latest_across_regions=True)
+        mrsc = replace(contract, table_mode="MRSC", ttl_enabled=False, patterns=(required,))
+        mrsc.validate()
+        eventual = replace(required, consistency="eventual")
+        with self.assertRaisesRegex(ValueError, "strong MRSC table read"):
+            replace(mrsc, patterns=(eventual,)).validate()
+
+    def test_mrsc_rejects_ttl_and_transactions(self) -> None:
+        contract = valid_contract()
+        mrsc = replace(contract, table_mode="MRSC")
+        with self.assertRaisesRegex(ValueError, "does not support TTL"):
+            mrsc.validate()
+        transaction = replace(contract.patterns[2], operation="transaction")
+        with self.assertRaisesRegex(ValueError, "does not support transactions"):
+            replace(mrsc, ttl_enabled=False, patterns=(transaction,)).validate()
 
     def test_ttl_as_authorization_is_rejected(self) -> None:
         contract = valid_contract()

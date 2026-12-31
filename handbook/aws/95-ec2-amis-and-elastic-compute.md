@@ -330,20 +330,52 @@ Send critical logs off-instance continuously. A terminated root volume cannot be
 
 ## 24. Practical model: validate a launch contract
 
-This standard-library model validates declared EC2 intent without contacting AWS. It catches missing identity, mutable version aliases, unsafe metadata, secret-bearing bootstrap, unencrypted volumes, weak replacement design, and incompatible Spot assumptions.
+This standard-library model compares approved EC2 launch intent with evidence from a replacement instance. Pin the Region, AMI and owner, and the launch template ID and numbered version. A valid version number alone does not identify a template. Check effective metadata options on the new instance after the update state reaches `applied`. [EC2 launch templates](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-launch-templates.html) · [EC2 metadata options response](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_InstanceMetadataOptionsResponse.html).
 
 Save as `test_ec2_contract.py`:
 
 ```python
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import unittest
 
 
 AMI_PATTERN = re.compile(r"^ami-[0-9a-f]{17}$")
 ACCOUNT_PATTERN = re.compile(r"^[0-9]{12}$")
+TEMPLATE_PATTERN = re.compile(r"^lt-[0-9a-f]{17}$")
+VERSION_PATTERN = re.compile(r"^[1-9][0-9]*$")
+
+
+@dataclass(frozen=True)
+class LaunchIdentity:
+    region: str
+    ami_id: str
+    ami_owner: str
+    template_id: str
+    template_version: str
+
+    def validate(self) -> None:
+        if not self.region.strip():
+            raise ValueError("AMI and template need an explicit Region")
+        if not AMI_PATTERN.fullmatch(self.ami_id):
+            raise ValueError("AMI must be pinned to an exact long ID")
+        if not ACCOUNT_PATTERN.fullmatch(self.ami_owner):
+            raise ValueError("AMI owner must be pinned")
+        if not TEMPLATE_PATTERN.fullmatch(self.template_id):
+            raise ValueError("launch template must use a pinned ID")
+        if not VERSION_PATTERN.fullmatch(self.template_version):
+            raise ValueError("launch template must use a positive numbered version")
+
+
+@dataclass(frozen=True)
+class InstanceEvidence:
+    instance_id: str
+    launch: LaunchIdentity
+    metadata_state: str
+    metadata_tokens: str
+    metadata_hop_limit: int
 
 
 @dataclass(frozen=True)
@@ -368,9 +400,7 @@ class Volume:
 
 @dataclass(frozen=True)
 class Ec2Contract:
-    ami_id: str
-    ami_owner: str
-    launch_template_version: str
+    launch: LaunchIdentity
     instance_types: tuple[str, ...]
     availability_zones: tuple[str, ...]
     instance_profile: str
@@ -389,12 +419,7 @@ class Ec2Contract:
     state_externalized: bool
 
     def validate(self) -> None:
-        if not AMI_PATTERN.fullmatch(self.ami_id):
-            raise ValueError("AMI must be pinned to an exact ID")
-        if not ACCOUNT_PATTERN.fullmatch(self.ami_owner):
-            raise ValueError("AMI owner must be pinned")
-        if not self.launch_template_version.isdecimal():
-            raise ValueError("launch template must use a numbered version")
+        self.launch.validate()
         if not self.instance_types:
             raise ValueError("at least one compatible instance type is required")
         if len(set(self.availability_zones)) < 2:
@@ -404,7 +429,7 @@ class Ec2Contract:
         if self.imds_tokens != "required":
             raise ValueError("IMDSv2 tokens must be required")
         if self.imds_hop_limit not in {1, 2}:
-            raise ValueError("metadata hop limit needs explicit 1 or 2")
+            raise ValueError("this plan requires a metadata hop limit of 1 or 2")
         if self.user_data_contains_secret:
             raise ValueError("user data contains a secret")
         if not self.bootstrap_idempotent:
@@ -424,12 +449,29 @@ class Ec2Contract:
         if not self.state_externalized:
             raise ValueError("instance retains irreplaceable state")
 
+    def verify_instance(self, observed: InstanceEvidence) -> None:
+        self.validate()
+        if not observed.instance_id.strip():
+            raise ValueError("replacement instance identity is missing")
+        if observed.launch != self.launch:
+            raise ValueError(f"{observed.instance_id} differs from approved launch identity")
+        if observed.metadata_state != "applied":
+            raise ValueError(f"{observed.instance_id} has no applied metadata settings yet")
+        if (observed.metadata_tokens, observed.metadata_hop_limit) != (
+            self.imds_tokens, self.imds_hop_limit,
+        ):
+            raise ValueError(f"{observed.instance_id} differs from approved metadata settings")
+
 
 def complete_contract() -> Ec2Contract:
     return Ec2Contract(
-        ami_id="ami-0123456789abcdef0",
-        ami_owner="123456789012",
-        launch_template_version="7",
+        launch=LaunchIdentity(
+            region="us-east-2",
+            ami_id="ami-0123456789abcdef0",
+            ami_owner="123456789012",
+            template_id="lt-0123456789abcdef0",
+            template_version="7",
+        ),
         instance_types=("m7g.large", "m8g.large"),
         availability_zones=("use2-az1", "use2-az2"),
         instance_profile="orders-web-role",
@@ -450,43 +492,45 @@ def complete_contract() -> Ec2Contract:
 
 
 class Ec2ContractTests(unittest.TestCase):
-    def test_complete_contract_is_accepted(self) -> None:
-        complete_contract().validate()
-
-    def test_mutable_launch_template_alias_is_rejected(self) -> None:
+    def test_complete_contract_and_observation_are_accepted(self) -> None:
         contract = complete_contract()
-        broken = Ec2Contract(
-            **{**contract.__dict__, "launch_template_version": "$Latest"}
-        )
-        with self.assertRaisesRegex(ValueError, "numbered"):
-            broken.validate()
+        observed = InstanceEvidence("i-0123456789abcdef0", contract.launch, "applied", "required", 1)
+        contract.verify_instance(observed)
+
+    def test_mutable_or_invalid_launch_template_version_is_rejected(self) -> None:
+        contract = complete_contract()
+        for version in ("$Latest", "$Default", "0", "７"):
+            with self.subTest(version=version):
+                with self.assertRaisesRegex(ValueError, "numbered"):
+                    replace(contract, launch=replace(contract.launch, template_version=version)).validate()
+
+    def test_same_version_of_a_different_template_is_rejected(self) -> None:
+        contract = complete_contract()
+        launch = replace(contract.launch, template_id="lt-11111111111111111")
+        observed = InstanceEvidence("i-0123456789abcdef0", launch, "applied", "required", 1)
+        with self.assertRaisesRegex(ValueError, "launch identity"):
+            contract.verify_instance(observed)
+
+    def test_metadata_update_must_be_applied_and_match(self) -> None:
+        contract = complete_contract()
+        observed = InstanceEvidence("i-0123456789abcdef0", contract.launch, "pending", "required", 1)
+        with self.assertRaisesRegex(ValueError, "no applied metadata"):
+            contract.verify_instance(observed)
+        observed = replace(observed, metadata_state="applied", metadata_tokens="optional")
+        with self.assertRaisesRegex(ValueError, "differs from approved metadata"):
+            contract.verify_instance(observed)
 
     def test_secret_in_user_data_is_rejected(self) -> None:
-        contract = complete_contract()
-        broken = Ec2Contract(
-            **{**contract.__dict__, "user_data_contains_secret": True}
-        )
         with self.assertRaisesRegex(ValueError, "secret"):
-            broken.validate()
+            replace(complete_contract(), user_data_contains_secret=True).validate()
 
     def test_unencrypted_volume_is_rejected(self) -> None:
-        contract = complete_contract()
-        broken = Ec2Contract(
-            **{
-                **contract.__dict__,
-                "volumes": (Volume("root", "root", False, True, ""),),
-            }
-        )
         with self.assertRaisesRegex(ValueError, "not encrypted"):
-            broken.validate()
+            replace(complete_contract(), volumes=(Volume("root", "root", False, True, ""),)).validate()
 
     def test_spot_requires_interruption_tolerance(self) -> None:
-        contract = complete_contract()
-        broken = Ec2Contract(
-            **{**contract.__dict__, "purchase_model": "spot"}
-        )
         with self.assertRaisesRegex(ValueError, "interruption tolerant"):
-            broken.validate()
+            replace(complete_contract(), purchase_model="spot").validate()
 
 
 if __name__ == "__main__":
@@ -499,7 +543,9 @@ Run it:
 python -m unittest -v test_ec2_contract.py
 ```
 
-The IDs are syntactically plausible examples only. A real verifier should obtain AMI owner and state, launch-template content, encryption, metadata options, group capacity, and current instances through authorized read-only inventory. It must not launch or terminate resources during validation.
+The IDs and observations are synthetic. For an Auto Scaling replacement, join the inventory by instance ID. EC2 instance inventory provides the actual AMI and effective metadata options. Auto Scaling instance details give the launch template and version. Image inventory provides the AMI owner in that Region. Collect each from the authorized read-only APIs. [EC2 instance fields](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Instance.html) · [Auto Scaling instance details](https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_AutoScalingInstanceDetails.html) · [EC2 image fields](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Image.html).
+
+Match launch identity first, then observe the application's readiness and an actual request separately. Successful identity and metadata checks establish only the recorded launch and metadata properties.
 
 ## 25. Review an EC2 service
 
