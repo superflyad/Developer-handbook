@@ -51,6 +51,36 @@ The distinction changes what overload looks like. In a closed model, slower resp
 
 Neither model is universally correct. Model the real feedback loop. For a browser journey, a closed session model may capture user think time, while an open model separately tests an ingress event stream. State the reason in the plan.
 
+### Practice: change response time while keeping each load model fixed
+
+Use the loopback k6 fixture later in this chapter to compare a scheduled arrival stream with a fixed population of virtual users. The service response delay is the variable. Run four trials, combining each load model with a 50 ms and 200 ms handler delay.
+
+For all four trials, use eight virtual users, a three-second measurement, and the same one-second grace period. To make the fixture's local listener suitable for the closed test's simultaneous starts, add this subclass and use it in the server context manager.
+
+```python
+class LabServer(ThreadingHTTPServer):
+    request_queue_size = 32
+```
+
+In the fixture's final `try` block, use one `result = trial(Path(directory), server.server_port, users=8)`. Replace the two-run report and its assertions after the server context with `print(result)`. Change the handler's sleep for each delay. Keep the original `constant-arrival-rate` scenario for the open trials. For the closed trials, replace the `fixed` entry in `scenarios` with this one.
+
+```javascript
+fixed: {
+  executor: 'constant-vus', vus: users, duration: '3s', gracefulStop: '1s',
+},
+```
+
+Predict the arrival and completion differences before running the tests. The following is one Windows run with k6 2.4.0. All four trials completed without HTTP failures or dropped iterations.
+
+| Workload model | Handler delay | Completed requests | Sent-request p95 |
+| --- | ---: | ---: | ---: |
+| Open at 20 per second | 50 ms | 60 | 53 ms |
+| Open at 20 per second | 200 ms | 61 | 203 ms |
+| Closed at eight users | 50 ms | 456 | 55 ms |
+| Closed at eight users | 200 ms | 120 | 203 ms |
+
+With enough available workers, the open trials sustain about the same arrival rate as the response delay increases. Each closed virtual user waits for its previous request to complete, so the slower response reduces the offered traffic. There are no dropped iterations in the closed runs because they have no independent arrival schedule against which to count drops. The two models create different demand. Choose the model from the behavior of your real callers and measure the corresponding offered work alongside latency. See [Grafana's open and closed model documentation](https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/open-vs-closed/).
+
 ## 4. Prevent coordinated omission
 
 Coordinated omission occurs when the load generator waits for a slow response before scheduling work that should have arrived during the wait. The missing requests also remove their waiting time from the latency distribution. A service pauses for five seconds, but the report contains one five-second result instead of the queue of delayed arrivals that users would have experienced.
@@ -88,6 +118,100 @@ arrivals ≈ completions + explicit failures + cancellations
 ```
 
 The equation reveals missing instrumentation and work that merely moved outside the measurement window.
+
+### Practice: observe the load generator dropping arrivals
+
+A constant-arrival-rate test targets 20 operations per second, and each local request takes about 200 ms. With one virtual user, k6 has fewer concurrent slots than the schedule requires. Predict what the completed-request latency and the unsent-work count will show. Then increase the preallocated virtual users while keeping the request path, arrival rate, and test duration fixed.
+
+Run this Python 3 fixture with [Grafana k6](https://grafana.com/docs/k6/latest/set-up/install-k6/) 2.4.0 on your `PATH`. The script starts an isolated loopback endpoint on an OS-selected port, runs two three-second tests, and removes its temporary files. Both tests allow only the stated number of virtual users and disable k6 usage reports.
+
+```python
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Thread
+from time import sleep
+
+
+class SlowFixture(BaseHTTPRequestHandler):
+    def do_GET(self):
+        sleep(0.2)
+        self.send_response(204)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+scenario = """
+import http from 'k6/http';
+
+const users = Number(__ENV.LAB_VUS);
+export const options = {
+  discardResponseBodies: true,
+  summaryTrendStats: ['p(95)'],
+  scenarios: {
+    fixed: {
+      executor: 'constant-arrival-rate', rate: 20, timeUnit: '1s',
+      duration: '3s', gracefulStop: '1s', preAllocatedVUs: users, maxVUs: users,
+    },
+  },
+};
+
+export default function () {
+  http.get('http://127.0.0.1:' + __ENV.LAB_PORT + '/fixture');
+}
+
+export function handleSummary(data) {
+  const metrics = data.metrics;
+  const result = {
+    completed: metrics.iterations.values.count,
+    requests: metrics.http_reqs.values.count,
+    p95_ms: metrics.http_req_duration.values["p(95)"],
+    dropped: metrics.dropped_iterations?.values.count ?? 0,
+    failed: metrics.http_req_failed.values.rate,
+  };
+  return { [__ENV.LAB_REPORT]: JSON.stringify(result) };
+}
+"""
+
+
+def trial(root, port, users):
+    script = root / "load.js"
+    script.write_text(scenario, encoding="utf-8")
+    report = root / f"trial-{users}.json"
+    subprocess.run([
+        "k6", "run", "--quiet", "--no-usage-report", "--address", "127.0.0.1:0",
+        "--env", f"LAB_PORT={port}", "--env", f"LAB_VUS={users}",
+        "--env", f"LAB_REPORT={report}", str(script),
+    ], check=True, timeout=20)
+    return json.loads(report.read_text(encoding="utf-8"))
+
+
+with TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), SlowFixture) as server:
+    thread = Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        narrow = trial(Path(directory), server.server_port, users=1)
+        wider = trial(Path(directory), server.server_port, users=8)
+    finally:
+        server.shutdown()
+        thread.join()
+
+for label, result in [("one", narrow), ("eight", wider)]:
+    scheduled = result["completed"] + result["dropped"]
+    print(f"{label} virtual users: {result}, accounted arrivals={scheduled}")
+    assert result["failed"] == 0
+    assert result["requests"] == result["completed"]
+assert narrow["dropped"] > 0
+assert wider["completed"] > narrow["completed"]
+```
+
+The one-user run drops scheduled work before any HTTP request can be sent for those iterations. HTTP statuses and p95 latency describe requests the generator sent. Compare p95 for both trials alongside their very different counts of dropped work. The eight-user run can start more work at the same nominal arrival rate. A 20-per-second rate for three seconds targets about 60 starts. In observed runs, the count at the measurement boundary varied by one. Consult [k6's constant-arrival-rate executor](https://grafana.com/docs/k6/latest/using-k6/scenarios/executors/constant-arrival-rate/) and [dropped iteration metric](https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/dropped-iterations/) when distinguishing generator limits from a slow system that keeps all generator workers busy.
+
+The fixture checks that each completed iteration accounts for one request. With enough grace time for started work to finish, completed plus dropped gives the observed total. Compare that total with the nominal rate and duration without assuming their product is an exact event count. A real test should also account for client timeouts, interrupted iterations, and work that is still in flight when measurement stops.
 
 ## 6. Warm the system without hiding cold behavior
 
