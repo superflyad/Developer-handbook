@@ -124,7 +124,8 @@ Do not write directly into `.git/objects` or `.git/refs` to “fix” a reposito
 The following Bash example creates a new repository under a disposable directory. It does not touch this handbook's history:
 
 ```bash
-practice=$(mktemp -d)
+practice=$(mktemp -d) || exit 1
+printf 'practice=%s\n' "$practice"
 cd -- "$practice" || exit 1
 git init -q demo
 cd demo || exit 1
@@ -139,7 +140,7 @@ git cat-file -t HEAD
 git ls-tree HEAD
 ```
 
-The name and email here are local practice metadata, not a real identity. The output's object ID will differ across runs because commit metadata includes time and other content.
+The name and email are local practice metadata. Commit IDs depend on the tree, history, and metadata, including the timestamp. Compare the relationships between IDs in your run.
 
 ## 11. Common misconceptions
 
@@ -212,16 +213,28 @@ Correct object-model reasoning prevents lost local work, mistaken branch assumpt
 
 ## Practical Observation
 
-Run the disposable example in Section 10. Add a second commit with changed `note.txt`, then compare:
+Continue in the disposable repository from Section 10. Predict whether adding the same contents under a second filename changes the blob, the tree, or the commit that `HEAD` selects.
 
 ```bash
-git rev-parse HEAD
-git rev-parse HEAD^
-git show --stat HEAD
-git diff HEAD^ HEAD -- note.txt
+saved_commit=$(git rev-parse HEAD)
+saved_tree=$(git rev-parse 'HEAD^{tree}')
+saved_blob=$(git rev-parse 'HEAD:note.txt')
+
+cp note.txt copy.txt
+git add -- copy.txt
+proposed_tree=$(git write-tree)
+copy_blob=$(git rev-parse ':copy.txt')
+
+git ls-tree "$saved_tree"
+git ls-tree "$proposed_tree"
+git cat-file -p "$copy_blob"
+
+test "$saved_blob" = "$copy_blob" &&
+  test "$saved_tree" != "$proposed_tree" &&
+  test "$saved_commit" = "$(git rev-parse HEAD)"
 ```
 
-Explain which commands name stored objects and which derive a comparison. Keep this experiment outside any valuable repository.
+The proposed tree has two names for the same blob. Its tree ID differs because the names are entries in the tree. `git write-tree` writes the staged entries as a tree object, and `HEAD` still names the original commit. The index used in this example is the proposed next snapshot. [Chapter 25](25-the-working-tree-index-and-head.md) shows how to inspect it before committing. See [git write-tree](https://git-scm.com/docs/git-write-tree), [git ls-tree](https://git-scm.com/docs/git-ls-tree), and [Git revision syntax](https://git-scm.com/docs/gitrevisions).
 
 ## Looking Ahead
 
@@ -231,3 +244,6 @@ The object graph records history, but the next commit is assembled from local wo
 
 - [Git object model](https://git-scm.com/book/en/v2/Git-Internals-Git-Objects)
 - [Git glossary](https://git-scm.com/docs/gitglossary)
+- [git write-tree](https://git-scm.com/docs/git-write-tree)
+- [git ls-tree](https://git-scm.com/docs/git-ls-tree)
+- [Git revision syntax](https://git-scm.com/docs/gitrevisions)
