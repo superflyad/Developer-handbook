@@ -24,6 +24,7 @@ body:
     id: location
     attributes:
       label: URL, release, or file
+      description: Include the chapter or section and the affected release tag or website URL. Add the source revision when available.
     validations:
       required: true
   - type: textarea
@@ -52,7 +53,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Browser, operating system, reader application, or build-tool versions.
+      description: Include the relevant browser, operating system, reader or assistive technology, and versions. Describe keyboard, touch, or screen reader steps when they affect the result.
   - type: textarea
     id: evidence
     attributes:
@@ -63,7 +64,7 @@ body:
     attributes:
       label: Checks
       options:
-        - label: I reproduced this against the latest website or release.
+        - label: I reproduced this on the edition or preview identified above.
           required: true
         - label: I searched existing issues.
           required: true
