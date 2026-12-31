@@ -236,6 +236,8 @@ With it enabled, a failure in an earlier stage can make the pipeline fail. Exact
 
 `pipefail` improves visibility, but it is not complete error handling. A pipeline can still produce partial output, a tool can return zero despite semantically wrong data, and an expected `SIGPIPE` can look like an upstream failure.
 
+In Bash, `PIPESTATUS` contains a status for each command in the most recent foreground pipeline. Read it immediately. A later command, even an assignment, can replace it. Capture `$?` and `PIPESTATUS` together in one array assignment when you need both. See [Bash variables](https://www.gnu.org/software/bash/manual/html_node/Bash-Variables.html).
+
 ## 13. Data correctness is larger than exit status
 
 A successful status says that a program believes it completed according to its contract. It does not prove that:
@@ -491,19 +493,38 @@ Well-designed pipelines reuse proven tools and avoid intermediate plumbing, whil
 
 ## Practical Observation
 
-Run the counting pipeline from Section 7 one stage at a time. After each stage, describe the exact record contract it produces.
+Run the counting pipeline from Section 7 one stage at a time. Identify why the input to `uniq -c` needs repeated lines to be adjacent.
 
-Then run:
+Next, use Bash to compare the completion status of a three-stage pipeline with the status of each stage. The producer emits one line, then fails. Predict the line count and the four statuses before running each version.
 
 ```bash
-printf '%s\n' api web api worker web api |
-  sort |
-  tee sorted.txt |
-  uniq -c |
-  sort -nr
+(
+  practice=$(mktemp -d) || exit 1
+  printf 'practice=%s\n' "$practice"
+
+  emit_partial() {
+    printf '%s\n' 'one partial record'
+    return 7
+  }
+
+  set +e
+  set +o pipefail
+  emit_partial | tee "$practice/partial.txt" | wc -l
+  summary=("$?" "${PIPESTATUS[@]}")
+  printf 'pipeline=%s producer=%s tee=%s counter=%s\n' "${summary[@]}"
+
+  set -o pipefail
+  emit_partial | tee "$practice/partial.txt" | wc -l
+  summary=("$?" "${PIPESTATUS[@]}")
+  printf 'pipeline=%s producer=%s tee=%s counter=%s\n' "${summary[@]}"
+
+  cat -- "$practice/partial.txt"
+  rm -- "$practice/partial.txt"
+  rmdir -- "$practice"
+)
 ```
 
-Confirm that `tee` preserves the downstream result while recording the intermediate sorted stream. Explain why removing `sort` changes the meaning of `uniq -c`.
+Both runs count one line, and `tee` records the partial output. In the first run the statuses are `0 7 0 0`. In the second they are `7 7 0 0`. Only the overall status changes. The subshell confines the option changes to the exercise, and `set +e` lets it observe the deliberately failing pipeline. A production consumer still needs to check the pipeline status before using its output.
 
 ## Looking Ahead
 
@@ -515,3 +536,4 @@ Pipes carry data between process interfaces. Chapter 10 examines a different inh
 - [GNU Bash manual: pipelines](https://www.gnu.org/software/bash/manual/html_node/Pipelines.html)
 - [POSIX.1-2024: shell command language](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html)
 - [Python documentation: `subprocess`](https://docs.python.org/3/library/subprocess.html)
+- [GNU Bash manual: PIPESTATUS](https://www.gnu.org/software/bash/manual/html_node/Bash-Variables.html)

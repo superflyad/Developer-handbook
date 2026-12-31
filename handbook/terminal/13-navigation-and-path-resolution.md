@@ -134,16 +134,13 @@ Without that check, later relative paths may operate in the wrong directory.
 Symbolic links allow more than one pathname to reach an object. A shell may preserve the logical route used to enter a directory:
 
 ```bash
-pwd
+pwd -L
 pwd -P
 ```
 
-In Bash and POSIX-style environments:
+`pwd -L` displays the logical path when the shell has a valid logical working directory. `pwd -P` displays the path with symbolic links resolved. Use the options explicitly when the distinction matters.
 
-- logical mode preserves symbolic-link components where possible,
-- physical mode resolves the physical directory path.
-
-This distinction explains why `pwd` can display a path different from one obtained by resolving links. Use logical paths for human project context and physical paths when diagnosing link or mount behavior.
+The same distinction affects navigation. In Bash, `cd -L ..` uses the parent of the logical location, while `cd -P ..` uses the parent of the directory reached after following links. Those parents can be different directory objects. See [POSIX cd](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/cd.html) and [POSIX pwd](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/pwd.html).
 
 ## 8. Listing is observation, not navigation
 
@@ -306,18 +303,42 @@ Explicit location prevents “works on my machine” failures, misplaced outputs
 
 ## Practical Observation
 
-In a disposable directory on macOS or Linux, run:
+Use Bash on macOS or Linux with a filesystem that supports symbolic links. Predict where `cd ..` lands after you enter a symbolic link that points two levels down.
 
 ```bash
-mkdir -p actual/work
-ln -s actual shortcut
-cd shortcut/work || exit 1
-printf 'logical:  '; pwd
-printf 'physical: '; pwd -P
-printf 'parent:   '; printf '%s\n' "$(cd .. && pwd)"
+(
+  set -eu
+  practice=$(mktemp -d)
+  printf 'practice=%s\n' "$practice"
+  cd -P -- "$practice"
+  root=$(pwd -P)
+
+  mkdir -p actual/work
+  ln -s actual/work shortcut
+  cd -L -- ./shortcut
+  printf 'logical path: %s\n' "$(pwd -L)"
+  printf 'physical path: %s\n' "$(pwd -P)"
+
+  logical_parent=$(cd -L .. && pwd -P)
+  physical_parent=$(cd -P .. && pwd -P)
+  test "$logical_parent" = "$root"
+  test "$physical_parent" = "$root/actual"
+  printf 'logical parent: %s\n' "$logical_parent"
+  printf 'physical parent: %s\n' "$physical_parent"
+
+  child_location=$(sh -c 'pwd -P')
+  test "$child_location" = "$root/actual/work"
+  printf 'child working directory: %s\n' "$child_location"
+
+  cd -P -- "$root"
+  rm -- shortcut
+  rmdir -- actual/work actual
+  cd ..
+  rmdir -- "$root"
+)
 ```
 
-Explain why the logical and physical displays may differ and which path a child process inherits as its working directory object.
+The logical route entered `shortcut` from the practice directory, so logical navigation returns there. The physical route entered `actual/work`, so its parent is `actual`. The child inherits the current working-directory object `actual/work`. An inherited `PWD` value can still describe the logical route to that object.
 
 ## Looking Ahead
 
@@ -329,3 +350,5 @@ Navigation observes and changes process location. Chapter 14 uses that verified 
 - [GNU Bash manual: tilde expansion](https://www.gnu.org/software/bash/manual/html_node/Tilde-Expansion.html)
 - [GNU Bash manual: word splitting](https://www.gnu.org/software/bash/manual/html_node/Word-Splitting.html)
 - [zsh manual: parameter expansion](https://zsh.sourceforge.io/Doc/Release/Expansion.html#Parameter-Expansion)
+- [POSIX cd](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/cd.html)
+- [POSIX pwd](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/pwd.html)
