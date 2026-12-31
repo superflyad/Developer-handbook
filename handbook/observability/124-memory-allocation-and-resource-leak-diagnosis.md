@@ -211,6 +211,56 @@ Plot post-release resource value against cumulative completed work and cycle num
 
 Repeat enough cycles to distinguish a high-water mark from continuing slope. Preserve the same input and lifecycle point.
 
+### Practice: distinguish transient allocation from retained growth
+
+An attachment-preview worker allocates a buffer per preview. A high allocation peak makes both a healthy worker and a retaining worker look expensive on a heap chart. Predict the current traced bytes after each of two equal batches, first when buffers are discarded and then when they are kept in a cache.
+
+Run this CPython 3.10 or later fixture. The checkpoints occur after a batch returns, when its last local buffer is out of scope.
+
+```python
+import tracemalloc
+
+
+page_size = 128 * 1024
+batch_size = 8
+
+
+def process_batch(first_id, keep, cache):
+    for page_id in range(first_id, first_id + batch_size):
+        buffer = bytearray(page_size)
+        if keep:
+            cache[page_id] = buffer
+
+
+def measure(keep):
+    cache = {}
+    tracemalloc.start()
+    try:
+        process_batch(0, keep, cache)
+        after_first, _ = tracemalloc.get_traced_memory()
+        process_batch(batch_size, keep, cache)
+        after_second, peak = tracemalloc.get_traced_memory()
+        cache.clear()
+        after_clear, _ = tracemalloc.get_traced_memory()
+        return after_first, after_second, peak, after_clear
+    finally:
+        tracemalloc.stop()
+
+
+discarded = measure(keep=False)
+retained = measure(keep=True)
+assert discarded[1] < page_size <= discarded[2]
+assert retained[1] - retained[0] >= batch_size * page_size
+assert retained[1] - retained[3] >= 2 * batch_size * page_size
+print(f"Discarded current/peak: {discarded[1]}/{discarded[2]} bytes")
+print(f"Retained current after batches: {retained[0]}/{retained[1]} bytes")
+print(f"Retained current after clear: {retained[3]} bytes")
+```
+
+A worker can reach a noticeable peak while retaining little at the request boundary. The retaining case grows by at least one batch of buffer capacity between checkpoints, and releasing the cache removes that traced retention. Use a snapshot or allocation-site profile to narrow the allocation path, then inspect the owner that keeps the objects reachable. In this fixture the owner is known.
+
+[`tracemalloc`](https://docs.python.org/3/library/tracemalloc.html#tracemalloc.get_traced_memory) reports the size of traced Python allocations. It does not report process resident memory or all memory managed outside Python's allocators. If resident memory and the tracked heap diverge, compare allocator and kernel observations as described in [Chapter 44](../operating-systems/44-virtual-memory-and-process-address-spaces.md).
+
 ## 13. Track file descriptors and handles as memory-adjacent resources
 
 Files, sockets, pipes, event objects, processes, threads, registry keys, and runtime handles have independent limits and often retain kernel plus user-space state. Symptoms include connection failures, inability to open files, memory growth, or stalled cleanup.
@@ -228,6 +278,59 @@ Measure:
 Use structured ownership constructs such as context managers, `defer`, `finally`, or RAII, and test exceptional paths. A wrapper collected by a runtime may still leave a native resource open until delayed finalization.
 
 An increasing descriptor count can be the clearest evidence even when heap profiles are inconclusive.
+
+### Practice: measure a handle or descriptor through cleanup
+
+A preview worker creates pipes while handling requests. Its Python heap does not show whether those pipe endpoints are still open. Predict how the current process's operating-system count changes after creating eight pipes, after creating eight more, and after closing all of them.
+
+Run this Python 3 fixture on Windows or Linux with procfs available. It inspects only its own process and registers cleanup for both ends of every pipe.
+
+```python
+from contextlib import ExitStack
+import os
+import sys
+
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.GetProcessHandleCount.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel.GetProcessHandleCount.restype = wintypes.BOOL
+
+    def open_count():
+        count = wintypes.DWORD()
+        if not kernel.GetProcessHandleCount(kernel.GetCurrentProcess(), ctypes.byref(count)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return count.value
+
+elif sys.platform.startswith("linux"):
+    def open_count():
+        return len(os.listdir("/proc/self/fd"))
+
+else:
+    raise SystemExit("The lab needs Windows or Linux with procfs.")
+
+baseline = open_count()
+with ExitStack() as owned:
+    for batch in range(2):
+        for _ in range(8):
+            reader, writer = os.pipe()
+            owned.callback(os.close, reader)
+            owned.callback(os.close, writer)
+        print(f"After batch {batch + 1}: {open_count()} open resources")
+    held = open_count()
+
+released = open_count()
+assert held > baseline and released < held
+print(f"Baseline={baseline}, held={held}, after cleanup={released}")
+```
+
+Each started pipe contributes two owned endpoints. Windows counts process handles of several types. Linux enumerates file descriptors and may also see the descriptor used for the enumeration. Compare equivalent measurements at the same lifecycle points on the same host. In a service with other live activity, repeated growth after request cleanup calls for checking resource owners and creation paths, alongside heap measurements.
+
+[Microsoft's GetProcessHandleCount documentation](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesshandlecount) defines the Windows reading. The [Linux proc file descriptor manual](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html) explains the corresponding entries on Linux. See [Chapter 45](../operating-systems/45-interprocess-communication-and-coordination.md) for how pipe protocol behavior depends on closing all writer endpoints.
 
 ## 14. Diagnose thread, task, and connection leaks
 

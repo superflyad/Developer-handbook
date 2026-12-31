@@ -279,6 +279,22 @@ Quarterly exercises use representative data volume and a defined stop condition.
 
 Tenant-scoped recovery is a separate workflow: reconstruct into an isolated location, filter and verify tenant ownership, compare counts and digests, authorize import, and never restore a shared snapshot directly over live shared data.
 
+### Practice: review recovery against each data contract
+
+The regional-loss rehearsal begins at 14:00 UTC. The restored task store has a verified, continuous history through 13:56 UTC. At 17:20 UTC, a restricted validation environment can run task reads and writes, and the authoritative task rows reconcile through that recovered point. The archive contains event `audit-92` but lacks `audit-91`, which the producer acknowledged before the failure.
+
+Before reading on, make separate decisions for the task metadata recovery-point objective, the regional recovery-time objective, and the accepted-audit loss target. What should the design review authorize next?
+
+| Requirement | Evidence | Decision |
+| --- | --- | --- |
+| Task metadata within a five-minute recovery point | Verified contiguous state through 13:56, four minutes before the simulated loss | The task metadata rehearsal meets its recovery-point target |
+| Regional user recovery within four hours | Restricted checks pass at 17:20, three hours and twenty minutes after the simulated loss | Sufficient time remains to validate and restore the actual user path, which still needs evidence |
+| Preserve every accepted audit event | The accepted event ledger contains `audit-91`, which is absent from the recovered archive | The accepted-audit guarantee remains unmet |
+
+A newer archive event does not establish continuity. Reconcile the recovered archive against the accepted audit ledger by event identity and scope. Investigate where acknowledgement preceded the last verified durable copy, and rehearse the repair before claiming the zero-loss guarantee. Document which user operations can resume safely while audit access or dependent operations stay held.
+
+[AWS recovery-objective guidance](https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_planning_for_recovery_objective_defined_recovery.html) separates acceptable downtime from acceptable data loss. In the design review, bind both to a workload and state what proves the normal user journey can resume.
+
 ## 14. Threat-model the design
 
 High-consequence threats include:
@@ -431,6 +447,25 @@ Rank by consequence and uncertainty, not numerical precision alone. An untested 
 - supersede ADRs and migrate by cohort with reconciliation.
 
 Each stage has an exit criterion, not merely a date.
+
+### Practice: decide whether to cut over a shadow index
+
+Atlas Tasks proposes a new search projection without changing the authoritative task database. Both indexers process the same authorized synthetic changes. Keep the existing index serving reads until the review decision. For each accepted task revision, probe both read paths and record whether that revision becomes visible within 60 seconds. Finalize the measurement window only after each included revision's deadline has elapsed.
+
+The rehearsal produces the following evidence. The three revision counts account for the same 1,000 committed changes, including changes absent from one read path. The example allows 120 seconds before classifying a revision as still missing. Every probe checks visibility within the same tenant scope. The latency row summarizes the probe requests, including responses that arrive before the expected revision is visible.
+
+| Observation | Existing index | Shadow index |
+| --- | ---: | ---: |
+| Revisions visible within 60 seconds | 1,000 | 921 |
+| Revisions first visible after 60 seconds and by 120 seconds | 0 | 60 |
+| Revisions still missing at 120 seconds | 0 | 19 |
+| Search request p95, including successful stale replies | 270 ms | 220 ms |
+
+Decide what to hold, what may continue, and what evidence could advance the cutover. Check the arithmetic and distinguish request latency from projection freshness.
+
+Hold the search cutover. The shadow index returns responses faster in this sample, and 79 submitted changes still miss the stated 60-second target. Keep authoritative writes and the existing read path in service. Trace a small sample across commit, outbox, broker acknowledgment, consumer checkpoint, and indexed revision. Treat late and missing changes as separate investigation cases. Preserve the input revision and both index configurations so the comparison can be reproduced.
+
+Before a new review, rerun the comparison at the planned load and during a bounded consumer restart. Check that the new projection respects tenant visibility and stops serving deleted data. Record which reader switches, who can switch it back, and whether the original projection can catch up if any consumers have already moved. [Google SRE's canary guidance](https://sre.google/workbook/canarying-releases/) supports comparing an evaluated cohort with an existing control. This rehearsal compares isolated projection paths using the same committed inputs.
 
 ## 22. Conduct the review as a working session
 

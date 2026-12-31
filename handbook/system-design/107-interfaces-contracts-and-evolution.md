@@ -112,6 +112,96 @@ invariants:
 
 Define what “success” acknowledges. Does it mean validation passed, work was queued, state committed, replicas observed it, or downstream effects completed? A `202 Accepted` response should identify how progress and terminal failure can be observed. A synchronous success should not imply email or analytics completion unless the contract actually includes them.
 
+### Practice: reject a stale conditional write over HTTP
+
+Give two clients the same assignment representation and its strong entity tag. Let one update the assignment, then have the second submit its edit against the old tag. Predict both responses and the assignment a fresh read will return.
+
+The origin compares an [`If-Match` precondition using strong entity-tag comparison](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1). This contract requires the client to send a tag, so an otherwise valid update missing the precondition receives [`428 Precondition Required`](https://www.rfc-editor.org/rfc/rfc6585.html#section-3). A supplied precondition that evaluates false returns `412 Precondition Failed` in this fixture.
+
+Run this Python 3 lab. It starts a disposable loopback HTTP server on an OS-selected port and stores one assignment in memory. The handler supports the single-tag requests used in the exercise. A general HTTP implementation also needs to handle tag lists, the wildcard, and other applicable preconditions.
+
+```python
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+
+
+class AssignmentHandler(BaseHTTPRequestHandler):
+    def reply(self, status, body=b"", tag=None):
+        self.send_response(status)
+        if status != 204:
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+        if tag is not None:
+            self.send_header("ETag", tag)
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def do_GET(self):
+        self.reply(200, self.server.assignment, self.server.tag)
+
+    def do_PUT(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self.reply(400)
+            return
+        if not 1 <= length <= 64:
+            self.reply(400)
+            return
+        expected = self.headers.get("If-Match")
+        if expected is None:
+            self.reply(428, b"Read the assignment and submit its strong ETag in If-Match.")
+            return
+        if expected != self.server.tag:
+            self.reply(412)
+            return
+        assignment = self.rfile.read(length)
+        if len(assignment) != length:
+            self.reply(400)
+            return
+        self.server.assignment = assignment
+        self.server.revision += 1
+        self.server.tag = f'"revision-{self.server.revision}"'
+        self.reply(204, tag=self.server.tag)
+
+
+with HTTPServer(("127.0.0.1", 0), AssignmentHandler) as server:
+    server.assignment = b"Taylor"
+    server.revision = 1
+    server.tag = '"revision-1"'
+
+    def exchange(method, body=None, tag=None):
+        headers = {} if tag is None else {"If-Match": tag}
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+        try:
+            connection.request(method, "/assignment", body=body, headers=headers)
+            response = connection.getresponse()
+            return response.status, response.getheader("ETag"), response.read()
+        finally:
+            connection.close()
+
+    worker = Thread(target=server.serve_forever)
+    worker.start()
+    try:
+        _, client_a_tag, _ = exchange("GET")
+        _, client_b_tag, _ = exchange("GET")
+        assert client_a_tag == client_b_tag == '"revision-1"'
+        assert exchange("PUT", b"Riley", client_a_tag) == (204, '"revision-2"', b"")
+        assert exchange("PUT", b"Sam", client_b_tag)[0] == 412
+        assert exchange("PUT", b"Sam", 'W/"revision-2"')[0] == 412
+        assert exchange("PUT", b"Sam")[0] == 428
+        assert exchange("PUT", b"", '"revision-2"')[0] == 400
+        assert exchange("GET") == (200, '"revision-2"', b"Riley")
+        print("The fresh read preserves Riley with revision 2.")
+    finally:
+        server.shutdown()
+        worker.join()
+```
+
+After a `412`, reread and reconcile the desired edit before submitting it with the current tag. An automatic retry with the refreshed tag can overwrite the intervening update. A production origin must make comparison and mutation atomic across concurrent writers, for example with a version predicate in the same database update. The toy server handles one request at a time. [RFC 9110's PUT semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.4) allow the successful PUT to report a validator here because the stored representation bytes are the request bytes.
+
 ## 6. Define resource identity and lifecycle
 
 Stable identifiers should not encode mutable names, database locations, or authorization assumptions. Record format, scope, case sensitivity, uniqueness, opacity, lifetime, and reuse policy.
@@ -307,6 +397,54 @@ Adding an optional field is usually safer than renaming one, but ask:
 Response enums are especially risky because a producer can add a value before every consumer handles `unknown`. Define an explicit unknown strategy and test it.
 
 Never reuse a removed field identifier for a new meaning. Historical messages, stored objects, delayed clients, and backup restoration can revive the old interpretation.
+
+### Practice: test additive responses with old consumer schemas
+
+A task service proposes adding an optional archived timestamp and a new `archived` status. Engineers need to determine whether deployed clients can accept these responses before rolling out either producer change. One client rejects unknown object properties. Another tolerates extra properties, but both validate status against a fixed list.
+
+In a disposable Python environment, install `jsonschema==4.26.0`. Predict which old contracts accept each response below. The new producer schema is defined separately, so testing it never changes the deployed consumer expectations.
+
+```python
+from jsonschema import Draft202012Validator
+
+
+status = {"enum": ["open", "closed"]}
+strict_schema = {
+    "type": "object",
+    "properties": {"task_id": {"type": "string"}, "status": status},
+    "required": ["task_id", "status"],
+    "additionalProperties": False,
+}
+open_schema = {**strict_schema, "additionalProperties": True}
+new_schema = {
+    **strict_schema,
+    "properties": {
+        **strict_schema["properties"],
+        "status": {"enum": ["open", "closed", "archived"]},
+        "archived_at": {"type": "string"},
+    },
+}
+for schema in (strict_schema, open_schema, new_schema):
+    Draft202012Validator.check_schema(schema)
+strict, open_fields, producer = map(
+    Draft202012Validator, (strict_schema, open_schema, new_schema)
+)
+
+original = {"task_id": "task-7", "status": "closed"}
+extra_field = {**original, "archived_at": "2026-12-31T00:00:00Z"}
+extra_status = {**original, "status": "archived"}
+
+for response in (original, extra_field, extra_status):
+    assert producer.is_valid(response)
+assert strict.is_valid(original) and open_fields.is_valid(original)
+assert not strict.is_valid(extra_field) and open_fields.is_valid(extra_field)
+assert not strict.is_valid(extra_status) and not open_fields.is_valid(extra_status)
+print("Opening the object accepts the new field; both old enums reject the new status.")
+```
+
+Adding an optional field works only for a consumer whose parser and application tolerate its presence. Permitting extra object keys leaves the old enum constraint in effect. Test actual client decode and behavior as well as a schema. For clients without a safe unknown-status behavior, coordinate the rollout so the old contract continues to receive a status it understands. Use negotiation or a separate version if the new meaning cannot be represented under the current contract.
+
+The [JSON Schema object reference](https://json-schema.org/understanding-json-schema/reference/object#additionalproperties) explains the open and closed object rules. [Google AIP-180](https://google.aip.dev/180) distinguishes wire and semantic compatibility and highlights risks when adding response enum values.
 
 ## 17. Version only when compatibility cannot carry the change
 

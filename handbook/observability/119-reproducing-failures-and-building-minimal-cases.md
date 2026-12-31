@@ -142,6 +142,50 @@ For deadlocks, coordinate each participant to hold one resource before requestin
 
 Instrumentation can change scheduling. This is the observer effect. Keep a lower-intrusion mode and compare the original signature. Stress repetition, scheduler variation, sanitizers, and record/replay tools may help, but each has boundaries.
 
+### Practice: reproduce a lost update without guessing a sleep duration
+
+Two workers should increment a shared count from zero to two. An intermittent report shows one. Predict the final count if both workers read zero before either writes. Then move the rendezvous outside a locked read-modify-write and predict the result again.
+
+Run this Python 3 fixture. A barrier establishes the interleaving and has a finite timeout. A barrier failure is a fixture error, distinct from the lost-update signature.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Lock
+
+
+def exercise(serialized):
+    total = 0
+    ready = Barrier(2, timeout=3)
+    lock = Lock()
+
+    def increment():
+        nonlocal total
+        if serialized:
+            ready.wait()
+            with lock:
+                total += 1
+            return
+
+        observed = total
+        ready.wait()
+        total = observed + 1
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        jobs = [workers.submit(increment) for _ in range(2)]
+        for job in jobs:
+            job.result(timeout=4)
+    return total
+
+
+assert exercise(serialized=False) == 1
+assert exercise(serialized=True) == 2
+print("The scheduled lost update reproduces; the locked increment preserves both changes.")
+```
+
+The first case proves that both workers read before either could write. The second starts both workers together and protects the read and write in one critical section. The barrier must sit outside that section so one waiting thread cannot prevent the other from reaching the rendezvous. When you reduce a production race, retain the smallest pair of operations and pause point needed for the failure signature. Then verify a normally concurrent test as well as the forced schedule.
+
+[Python's barrier documentation](https://docs.python.org/3/library/threading.html#barrier-objects) describes releasing the participants together and reporting a test timeout. This is a single-process example. Shared writes across processes or hosts need coordination at the durable effect boundary as described in [Chapter 110](../system-design/110-consistency-transactions-and-concurrent-change.md).
+
 ## 9. Capture data shape without copying sensitive data
 
 Failures often depend on shape rather than exact values:
@@ -203,6 +247,57 @@ Naive reduction can fail when features interact. Suppose a bug requires both cac
 Track dependencies among fixture pieces. Reduce coherent groups first, then split them. If the test becomes invalid rather than passing, classify it as inconclusive; do not infer that the removed element causes the bug.
 
 A schema field may be structurally required but irrelevant to the failure. Replace it with the simplest valid value rather than removing it. Validity constraints and causal requirements are different.
+
+### Practice: reduce a failing input while preserving its signature
+
+A legacy report splits each data line at the first comma and then converts the remainder to an integer. A valid CSV export causes an amount-parse failure. Remove one line at a time and preserve that specific failure. Before running the fixture, predict whether dropping the header, dropping one ordinary row, or dropping the quoted field will retain it.
+
+The reference path uses [Python's CSV reader](https://docs.python.org/3/library/csv.html#csv.reader) to check the input contract independently of the legacy implementation. Run the fixture with Python 3.
+
+```python
+import csv
+
+
+def classify(lines):
+    try:
+        rows = list(csv.reader(lines, strict=True))
+        if not rows or rows[0] != ["item", "amount"]:
+            return "invalid_input"
+        expected = sum(int(amount) for _, amount in rows[1:])
+    except (csv.Error, ValueError):
+        return "invalid_input"
+
+    try:
+        legacy = sum(int(line.split(",", 1)[1]) for line in lines[1:])
+    except ValueError:
+        return "amount_parse_failure"
+    return "passed" if legacy == expected else "different_failure"
+
+
+def shrink(lines):
+    assert classify(lines) == "amount_parse_failure"
+    while True:
+        for index in range(len(lines)):
+            trial = lines[:index] + lines[index + 1:]
+            if classify(trial) == "amount_parse_failure":
+                lines = trial
+                break
+        else:
+            return lines
+
+
+original = ["item,amount", "Paper,2", '"Clips, large",3', "Pens,5"]
+reduced = shrink(original)
+assert reduced == ["item,amount", '"Clips, large",3']
+assert classify(reduced[1:]) == "invalid_input"
+assert classify(reduced[:1]) == "passed"
+assert classify(["item,amount", "Clips,invalid"]) == "invalid_input"
+print(reduced)
+```
+
+The reduced input retains the header because the fixture must still be a valid report. It retains the quoted field because that is what causes the legacy amount parser to fail. A malformed input can also break an importer, so classification must establish validity and compare the specific signature before accepting a reduction.
+
+The result is minimal under the fixture's single-line removal rule. It makes no claim about smaller field-level changes or groups of lines that could be removed together. Zeller and Hildebrandt's [delta debugging paper](https://www.cs.purdue.edu/homes/xyzhang/fall07/Papers/delta-debugging.pdf) develops systematic reductions with distinct pass, fail, and unresolved outcomes.
 
 ## 13. Bisect code, configuration, and inputs
 

@@ -100,7 +100,7 @@ Long polling waits for available work and reduces empty responses and cost. Batc
 
 ## 6. Visibility timeout is a lease, not a lock
 
-Receiving an SQS message does not remove it. The visibility timeout temporarily hides it from other consumers. Successful code must delete it before that lease expires.
+Receiving an SQS message starts a visibility window. After durably committing the intended effect, try to delete that delivery within the window using its receipt handle. A repeated delivery has a fresh handle. An older handle can produce a successful deletion response while leaving the message in the queue. Keep the producer's event ID for deduplication, and keep the current delivery handle for the acknowledge call. [SQS visibility timeout](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html) · [SQS DeleteMessage](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessage.html).
 
 Choose a timeout longer than normal processing plus network and deletion margin, but shorter than the maximum acceptable recovery delay after a crashed worker. For variable work, extend visibility with a heartbeat while progress is real. Stop extending when the worker is stuck or loses ownership.
 
@@ -287,6 +287,19 @@ Therefore:
 - enable the execution history or logs needed by the workflow type.
 
 Use Standard for long-running, auditable, callback, or job-waiting workflows. Use Express for short, high-volume processing whose tasks are idempotent and whose logging and execution semantics fit the workload.
+
+### Practice: reconcile a workflow start with an unknown outcome
+
+A service starts the Standard workflow for business event `order-42` and times out before receiving the response. Its durable record stores the exact state machine identity, execution name, and original input reference. Predict the result for each observation.
+
+| Observation | AWS behavior | Evidence before proceeding |
+| --- | --- | --- |
+| The original Standard execution is still running. The caller sends the same execution name and input to the same machine. | `StartExecution` returns the original successful response. | Associate the returned execution ARN with the business event and confirm any later business result independently. |
+| The original Standard execution closed within the name retention period, or a different input already used that name. | `StartExecution` returns `ExecutionAlreadyExists`. | Use the existing execution reference or locate it from the recorded machine and name. Review its input and result. `DescribeExecution` is eventually consistent, so allow a bounded interval for a recent state change to appear. |
+| An Express caller receives no response to a start request. | Express `StartExecution` has no start idempotency guarantee. | Resolve the business outcome from durable application evidence before attempting the effect again. Keep that record for the replay window the application actually requires. |
+| `StartSyncExecution` for Synchronous Express returns HTTP 200 with `status=FAILED`. | The API returned the execution result. Its HTTP code alone only establishes that the service accepted the invocation. | Record the terminal status and failure details. Treat the business effect as unverified until the handler or downstream system can establish its outcome. |
+
+A Standard execution name can be reused 90 days after the execution closes, so preserve operation identity separately if the business can repeat or replay beyond that period. Keep the evidence accessible to the operator while protecting any sensitive workflow input. [StartExecution](https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartExecution.html) · [DescribeExecution](https://docs.aws.amazon.com/step-functions/latest/apireference/API_DescribeExecution.html) · [StartSyncExecution](https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartSyncExecution.html).
 
 ## 18. Retry only errors that can recover
 
@@ -486,6 +499,103 @@ python -m unittest -v test_delivery_contract.py
 ```
 
 A production checker should inspect authorized read-only inventory for queue retention, visibility, redrive policies, SNS subscription DLQs and filters, EventBridge rule targets and archives, Step Functions type and logging, KMS keys, IAM policies, alarms, and quotas. It must not redrive, replay, publish, purge, start executions, or change infrastructure during validation.
+
+### Practice: redelivery after an uncertain acknowledgment
+
+Predict the outcome if the database commit succeeds and the acknowledgment times out. This exercise supplies the same business event again with a fresh receipt handle. It uses a temporary SQLite database and a stand-in for acknowledgment. The consumer closes and reopens the database before handling redelivery. Both the business effect and the processed-event row are in one local transaction.
+
+Save as `test_event_effect.py`:
+
+```python
+from dataclasses import dataclass
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+import unittest
+from typing import Callable
+from unittest.mock import Mock, call
+
+
+@dataclass(frozen=True)
+class Delivery:
+    event_id: str
+    receipt_handle: str
+    units: int
+
+
+def process(
+    db: sqlite3.Connection,
+    message: Delivery,
+    acknowledge: Callable[[str], None],
+) -> None:
+    with db:
+        inserted = db.execute(
+            "INSERT INTO processed (event_id, units) VALUES (?, ?) "
+            "ON CONFLICT(event_id) DO NOTHING",
+            (message.event_id, message.units),
+        ).rowcount
+        if inserted:
+            db.execute(
+                "INSERT INTO effects (event_id, units) VALUES (?, ?)",
+                (message.event_id, message.units),
+            )
+        else:
+            saved, = db.execute(
+                "SELECT units FROM processed WHERE event_id = ?", (message.event_id,)
+            ).fetchone()
+            if saved != message.units:
+                raise ValueError("event ID was reused with different content")
+    acknowledge(message.receipt_handle)
+
+
+class EventEffectTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name, "effects.db")
+        self.db = sqlite3.connect(self.path)
+        self.addCleanup(lambda: self.db.close())
+        self.db.executescript("""
+            CREATE TABLE processed (event_id TEXT PRIMARY KEY, units INTEGER NOT NULL);
+            CREATE TABLE effects (event_id TEXT PRIMARY KEY, units INTEGER CHECK(units > 0));
+        """)
+
+    def test_redelivery_after_ack_timeout_commits_effect_once(self) -> None:
+        acknowledge = Mock(side_effect=[TimeoutError("unknown ack outcome"), None])
+        with self.assertRaises(TimeoutError):
+            process(self.db, Delivery("event-12", "receipt-first", 5), acknowledge)
+        self.db.close()
+        self.db = sqlite3.connect(self.path)
+        process(self.db, Delivery("event-12", "receipt-second", 5), acknowledge)
+
+        self.assertEqual(
+            [("event-12", 5)], self.db.execute("SELECT event_id, units FROM effects").fetchall()
+        )
+        self.assertEqual(
+            [call("receipt-first"), call("receipt-second")], acknowledge.call_args_list
+        )
+
+    def test_failed_effect_rolls_back_processed_record_and_leaves_delivery(self) -> None:
+        acknowledge = Mock()
+        with self.assertRaises(sqlite3.IntegrityError):
+            process(self.db, Delivery("event-13", "receipt-first", -5), acknowledge)
+
+        self.assertEqual([], self.db.execute("SELECT event_id FROM processed").fetchall())
+        acknowledge.assert_not_called()
+
+    def test_reused_event_id_with_different_content_stops_before_ack(self) -> None:
+        acknowledge = Mock()
+        process(self.db, Delivery("event-12", "receipt-first", 5), acknowledge)
+        with self.assertRaisesRegex(ValueError, "different content"):
+            process(self.db, Delivery("event-12", "receipt-second", 8), acknowledge)
+        acknowledge.assert_called_once_with("receipt-first")
+```
+
+```bash
+python -m unittest -v test_event_effect.py
+```
+
+Redelivery finds the processed-event row from the transaction that committed the effect, then acknowledges using the second handle. A failed effect rolls back the deduplication record and leaves the delivery unacknowledged. For an external effect outside this transaction, use an idempotency key supported by that service and reconcile an unknown outcome before trying it again.
 
 ## 24. Review an asynchronous design
 
