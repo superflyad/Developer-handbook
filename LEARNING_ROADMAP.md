@@ -6,7 +6,13 @@ Published material is organized into Parts and Chapters. The sequence is directi
 
 ## Part I: Foundations: Building the Machine
 
-Part I explains the machine before teaching command-focused productivity.
+Use Part I to predict what happens when you enter a command. A local Bash or Zsh session is enough for the observations. Git Bash or a Linux shell in WSL works for the examples that call for a Unix-style shell. Follow each exercise's platform notes.
+
+- If the command fails before doing its work, use [programs and processes](handbook/foundations/04-programs-processes-and-the-kernel.md) and [the shell](handbook/foundations/05-the-shell.md) to determine whether it was resolved and started.
+- If the command runs with unexpected inputs, trace [files and names](handbook/foundations/03-the-unix-filesystem.md), [environment variables](handbook/foundations/10-environment-variables.md), and [standard streams](handbook/foundations/08-standard-input-standard-output-and-standard-error.md).
+- If the output looks plausible but you need to trust it, use [pipes](handbook/foundations/09-pipes-composing-small-tools.md) to check which stage produced it and which statuses the shell reported.
+
+Before moving to Part II, take a command you already use and describe which program runs, where its inputs come from, and what would distinguish a useful result from an error.
 
 1. Thinking Like a Unix Developer
 2. The Unix Mental Model
@@ -22,7 +28,17 @@ Part I explains the machine before teaching command-focused productivity.
 
 ## Part II: Mastering the Unix Environment
 
-Part II turns the operating-system model from Part I into deliberate command-line practice. The sequence moves from understanding an invocation, through filesystem and data work, to controlling processes and owning a repeatable environment.
+Part II turns those predictions into decisions you can verify in a disposable workspace. Read the phases in order for the full sequence, or start with the problem in front of you.
+
+| Problem | Start here | Evidence to keep |
+| --- | --- | --- |
+| A file operation changed the wrong destination | [Safe file and directory operations](handbook/terminal/14-safe-file-and-directory-operations.md) | The starting directory, exact path, and resulting destination |
+| A search missed a file or returned a plausible wrong result | [Finding files](handbook/terminal/15-finding-files-and-inspecting-metadata.md) and [searching text](handbook/terminal/16-searching-text-and-working-with-regular-expressions.md) | The selected paths, matching records, and exit status |
+| The command gets different arguments than you expected | [Quoting, expansion, and redirection](handbook/terminal/18-quoting-expansion-and-redirection-in-practice.md) | The argument count and each output destination |
+| A process hangs or cannot access a path | [Processes and jobs](handbook/terminal/19-processes-jobs-and-signals.md) and [daily permissions](handbook/terminal/20-permissions-in-daily-work.md) | The process or job identity, its state, and the failing operation |
+| A tool works in a terminal and fails in a script or IDE | [Shell startup and PATH](handbook/terminal/22-shell-startup-configuration-and-path.md) | The launcher, startup mode, and resolved executable in each environment |
+
+Finish with the [command-line capstone](handbook/terminal/23-building-an-efficient-command-line-workflow.md). Run the successful case, then break one assumption and check what happens to the last good result. Carry the same habit into Part III by checking the working state and saving a recovery point before changing shared history.
 
 ### Phase 1: Command and filesystem fluency
 

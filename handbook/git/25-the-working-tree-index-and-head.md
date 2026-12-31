@@ -34,7 +34,7 @@ git diff
 git diff --cached
 ```
 
-`git diff` without a revision normally compares working tree to index. `git diff --cached` compares index to `HEAD`. `git diff HEAD` compares working tree to `HEAD` for tracked paths, combining staged and unstaged differences. New untracked files are not shown by these ordinary diffs until staged or otherwise included.
+`git diff` without a revision normally compares the working tree with the index. `git diff --cached` compares the index with `HEAD`. `git diff HEAD` compares the working tree with `HEAD` for tracked paths. It shows the net change between those two states. If an unstaged edit reverses a staged edit, the net diff can be empty while both individual diffs still show changes. Use `git status --short` to locate untracked paths. See [git diff](https://git-scm.com/docs/git-diff) and [git status](https://git-scm.com/docs/git-status).
 
 ## 3. A single file can be both staged and unstaged
 
@@ -136,7 +136,8 @@ This chapter needs only the boundary: the index is the proposed recorded state, 
 In Bash, create a disposable repository:
 
 ```bash
-practice=$(mktemp -d)
+practice=$(mktemp -d) || exit 1
+printf 'practice=%s\n' "$practice"
 cd -- "$practice" || exit 1
 git init -q demo
 cd demo || exit 1
@@ -225,7 +226,30 @@ Knowing the exact layer prevents accidental commits, missing changes, and destru
 
 ## Practical Observation
 
-Run the fixture in Section 10. Predict what `git commit` would record, then use `git show :note.txt`, `git show HEAD:note.txt`, and `cat note.txt` to inspect each version. Explain why their outputs differ.
+Continue in the disposable repository from Section 10. Check the three versions and predict which goes into an ordinary commit.
+
+```bash
+git show HEAD:note.txt
+git show :note.txt
+cat -- note.txt
+```
+
+These print `one`, `two`, and `three`. Before committing, make the working tree match the recorded version again and inspect each comparison.
+
+```bash
+printf '%s\n' 'one' > note.txt
+git diff HEAD -- note.txt
+git diff --cached -- note.txt
+git diff -- note.txt
+git status --short
+
+git commit -qm 'Record the staged version'
+git show HEAD:note.txt
+cat -- note.txt
+git status --short
+```
+
+The first diff is now empty because the working tree and `HEAD` both contain `one`. The index still contains `two`, which is why both the staged and unstaged diffs show a change. The ordinary commit records `two`. The working file still contains `one`, so short status now shows an unstaged modification. See [Git revision syntax](https://git-scm.com/docs/gitrevisions) and [git commit](https://git-scm.com/docs/git-commit).
 
 ## Looking Ahead
 
@@ -235,3 +259,5 @@ Chapter 26 uses the index deliberately to construct focused commits and verify e
 
 - [Git status semantics](https://git-scm.com/docs/git-status)
 - [Git diff comparisons](https://git-scm.com/docs/git-diff)
+- [Git revision syntax](https://git-scm.com/docs/gitrevisions)
+- [git commit semantics](https://git-scm.com/docs/git-commit)

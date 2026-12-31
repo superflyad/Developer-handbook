@@ -448,15 +448,21 @@ On macOS or Linux, inspect one known non-secret value:
 printenv PATH
 ```
 
-Check whether a name is present while distinguishing it from an empty value:
+Check whether an exported value is absent, empty, or nonempty without printing it. Run the test in a child so a shell-only variable in the current session cannot stand in for a value the application will inherit.
 
 ```bash
-if printenv APP_MODE > /dev/null; then
-  printf '%s\n' "APP_MODE is present"
-else
-  printf '%s\n' "APP_MODE is absent"
-fi
+sh -c '
+  if [ "${APP_MODE+x}" != x ]; then
+    printf "%s\n" "APP_MODE is absent"
+  elif [ -z "$APP_MODE" ]; then
+    printf "%s\n" "APP_MODE is empty"
+  else
+    printf "%s\n" "APP_MODE is set and nonempty"
+  fi
+'
 ```
+
+The `${APP_MODE+x}` expansion yields `x` only when the parameter is set. The subsequent length test receives the exact value, including any embedded or trailing newlines. See [Bash parameter expansion](https://www.gnu.org/software/bash/manual/html_node/Shell-Parameter-Expansion.html).
 
 Printing the entire environment may expose credentials or private configuration. Prefer targeted inspection and redact diagnostic output before sharing it.
 
@@ -464,13 +470,13 @@ Printing the entire environment may expose credentials or private configuration.
 
 | Concept | POSIX-style shell | PowerShell on Windows |
 | --- | --- | --- |
-| Read process environment | `$NAME` through shell expansion | `$env:NAME` |
+| Inspect an exported value | `printenv NAME` | `$env:NAME` |
 | Set for current shell process | `export NAME=value` | `$env:NAME = 'value'` |
 | Remove from current process | `unset NAME` | `$env:NAME = $null` |
 | Name case | case-sensitive | commonly case-insensitive |
 | Persistent user or machine setting | launcher or platform configuration | user/machine environment APIs and settings |
 
-Both models create a process environment inherited by children. Platform tools differ in how they also persist values for future processes.
+Both models create a process environment inherited by children. In PowerShell 7.5 and later, assigning `''` to a process environment variable sets a present empty value. Assigning `$null` removes the variable. Check the runtime version before relying on this distinction in cross-platform automation. See [PowerShell environment variables](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_environment_variables).
 
 Changing a persistent user setting does not magically rewrite the environment of processes that are already running. They may need to be restarted from a launcher that reads the new setting.
 
@@ -556,24 +562,27 @@ Explicit environment contracts prevent machine-specific behavior and replace ran
 
 ## Practical Observation
 
-In a POSIX-style shell, run:
+Predict what the child prints for a shell-only variable, an exported value, an explicitly empty value, and a one-command override. Run the example in a POSIX-style shell. The subshell confines changes to the exercise.
 
 ```bash
-unset HANDBOOK_MODE
-HANDBOOK_MODE="shell-only"
-sh -c 'printf "child sees: <%s>\n" "$HANDBOOK_MODE"'
+(
+  unset HANDBOOK_MODE
+  HANDBOOK_MODE='shell-only'
+  probe='
+    printf "unset-only default: <%s>; unset-or-empty default: <%s>\n" \
+      "${HANDBOOK_MODE-default}" "${HANDBOOK_MODE:-default}"
+  '
 
-export HANDBOOK_MODE
-sh -c 'printf "child sees: <%s>\n" "$HANDBOOK_MODE"'
-
-HANDBOOK_MODE="one-command" \
-  sh -c 'printf "child sees: <%s>\n" "$HANDBOOK_MODE"'
-
-printf 'parent still sees: <%s>\n' "$HANDBOOK_MODE"
-unset HANDBOOK_MODE
+  sh -c "$probe"
+  export HANDBOOK_MODE
+  sh -c "$probe"
+  HANDBOOK_MODE='' sh -c "$probe"
+  HANDBOOK_MODE='one-command' sh -c "$probe"
+  printf 'parent still sees: <%s>\n' "$HANDBOOK_MODE"
+)
 ```
 
-Explain why the first child receives no exported value, the second inherits `shell-only`, the third receives a temporary override, and the parent retains its own value.
+The first child applies both defaults because its environment has no `HANDBOOK_MODE`. Both forms see `shell-only` after export. The empty override produces an empty value with the unset-only default and `default` with the unset-or-empty default. The nonempty override makes both forms return `one-command`. The parent still sees `shell-only`.
 
 ## Looking Ahead
 
@@ -587,3 +596,5 @@ Part I has now established files, processes, identities, streams, pipes, and inh
 - [zsh manual: parameter expansion](https://zsh.sourceforge.io/Doc/Release/Expansion.html#Parameter-Expansion)
 - [Microsoft Learn: environment-variable case behavior](https://learn.microsoft.com/en-us/dotnet/api/system.environment.getenvironmentvariable)
 - [Docker documentation: build secrets](https://docs.docker.com/build/building/secrets/)
+- [GNU Bash manual: shell parameter expansion](https://www.gnu.org/software/bash/manual/html_node/Shell-Parameter-Expansion.html)
+- [Microsoft Learn: PowerShell environment variables](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_environment_variables)
