@@ -316,7 +316,9 @@ class ExportJob:
 
 def run_export(job, dataset_owners, current_grants, read_dataset):
     scope = (job.requester, job.tenant, "export")
-    if current_grants is None or scope not in current_grants:
+    if current_grants is None:
+        return "authorization_unavailable"
+    if scope not in current_grants:
         return "permission_denied"
     if dataset_owners.get(job.dataset) != job.tenant:
         return "dataset_out_of_scope"
@@ -335,7 +337,7 @@ def record_read(tenant, dataset):
 
 
 assert run_export(job, owners, set(), record_read) == "permission_denied"
-assert run_export(job, owners, None, record_read) == "permission_denied"
+assert run_export(job, owners, None, record_read) == "authorization_unavailable"
 assert run_export(job, owners, {("reviewer-1", "blue", "export")}, record_read) == "permission_denied"
 
 out_of_scope = ExportJob(job.requester, job.tenant, "blue-tasks")
@@ -347,7 +349,7 @@ assert reads == [("green", "green-tasks")]
 print("Only the currently authorized tenant dataset was read.")
 ```
 
-The permission lookup's result must come from the policy authority. The resource store also needs to enforce the tenant scope on the actual read, which prevents a resource change between the check and use from exposing another tenant's data. Apply the same binding to publication and download, including a way to stop access to already created artifacts under the promised revocation window. The fixture assumes a policy that defers an export when its current authorization is unavailable. [OWASP's Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) supports explicit deny-by-default decisions and verifying each protected operation at its enforcement point.
+The permission lookup's result must come from the policy authority. The resource store also needs to enforce the tenant scope on the actual read, which prevents a resource change between the check and use from exposing another tenant's data. Apply the same binding to publication and download, including a way to stop access to already created artifacts under the promised revocation window. The fixture reports an unavailable policy separately so the queue can defer the export without performing the read. [OWASP's Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) supports explicit deny-by-default decisions and verifying each protected operation at its enforcement point.
 
 ## 21. Assign ownership and residual risk
 
