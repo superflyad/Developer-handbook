@@ -62,6 +62,18 @@ The `v1.0.0` release was built from the tagged commit `2366046`. Its public mani
 
 The audit is complete only when every chapter has a recorded review scope, evidence for consequential claims, verified or explicitly qualified examples, and no unresolved high-impact accuracy issue. The appendix, introduction, roadmap, and cross-chapter consistency also need a final pass. Existing citations alone do not satisfy this criterion.
 
+### Evidence for the networking review
+
+| Chapters | Scope | Verified examples and limits |
+| --- | --- | --- |
+| 50–52 | [Layered evidence](https://github.com/superflyad/Developer-handbook/pull/93), [link and MTU observations](https://github.com/superflyad/Developer-handbook/pull/95), and [address membership](https://github.com/superflyad/Developer-handbook/pull/96). | Windows reproduced loopback TCP with HTTP 503 and measured interface counters and MTUs. CPython reproduced asymmetric IPv4 prefix membership and both addresses of a point-to-point /31. Fragmentation and IPv6 prefix behavior were checked against RFCs. |
+| 53–55 | [Neighbor-cache state](https://github.com/superflyad/Developer-handbook/pull/97), [selected routes](https://github.com/superflyad/Developer-handbook/pull/98), and [DNS lookup paths](https://github.com/superflyad/Developer-handbook/pull/99). | Windows showed the DHCP origin, default gateway, and matching neighbor state. Its route lookup distinguished loopback from a default route to a documentation address. The system resolver returned both address families, while the A lookup reported IPv4 records and TTL. Linux and macOS commands were reviewed by reference where applicable. |
+| 56–58 | [Listener process ownership](https://github.com/superflyad/Developer-handbook/pull/100), [UDP message boundaries](https://github.com/superflyad/Developer-handbook/pull/101), and [bounded TCP framing](https://github.com/superflyad/Developer-handbook/pull/102). | Windows reproduced a listener's creation and closure, Winsock's truncated-datagram error followed by a separate message, and TCP short reads with an early end inside a frame. Linux truncation behavior was checked in its manual. |
+| 59–61 | [HTTP cache validation](https://github.com/superflyad/Developer-handbook/pull/103), [TLS identity](https://github.com/superflyad/Developer-handbook/pull/105), and [SSH configuration](https://github.com/superflyad/Developer-handbook/pull/106). | A local Python server returned HTTP 200, 304, and 200 around a file update. curl with Windows Schannel validated the public example site, while a separate Python TLS client reported an issuer-path error. Windows OpenSSH evaluated the disposable profiles and changed the effective port when their order changed. |
+| 62–63 | [Intermediary response ownership](https://github.com/superflyad/Developer-handbook/pull/107) and [an incident handoff](https://github.com/superflyad/Developer-handbook/pull/108). | The ALB exercise uses illustrative logs checked against AWS field definitions and health behavior. The capstone reproduced HTTP 503 and HTTP 200 over loopback as a controlled comparison. |
+
+The Part V roadmap links the [symptom-based entry points](https://github.com/superflyad/Developer-handbook/pull/109) to the relevant evidence and end-to-end exercise. A claim-by-claim review across all supported platforms remains open.
+
 ### Evidence for the Unix environment review
 
 | Chapters | Scope | Verified examples |
