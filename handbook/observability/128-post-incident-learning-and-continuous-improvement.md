@@ -646,6 +646,19 @@ It prevents repeated incidents, unactioned documents, alert proliferation, narro
 
 Take one completed post-incident action and ask for the evidence that its intended control works. If the answer is only a pull request, dashboard link, or ticket status, the action is implemented, not verified. Design the smallest safe replay or failure injection that can close the gap.
 
+### Practice: verify improvement for every affected cohort
+
+A rollout action is meant to keep the observed report failure fraction at or below 2% for each supported client generation in a follow-up window. Traffic mix changed between the baseline and the follow-up. Decide whether the aggregate alone supports closing the action.
+
+| Observation window | Older clients | Newer clients | All clients |
+| --- | ---: | ---: | ---: |
+| Baseline | 8 failures / 100 requests | 18 / 900 | 26 / 1,000 |
+| Follow-up | 3 failures / 25 requests | 1 / 975 | 4 / 1,000 |
+
+The observed overall fraction fell from 2.6% to 0.4%. For the older clients, the observed fraction rose from 8% to 12%. The follow-up missed its acceptance condition for that cohort. Keep the action open for the older clients, and check why there were only 25 relevant requests before treating the window as representative. Give the owner a matching-conditions replay or a new observation window with enough relevant requests to support the decision.
+
+Use [SLI definitions](121-metrics-slis-slos-and-actionable-alerts.md) to preserve the numerator, denominator, event eligibility, and cohort labels. Keep the raw counts alongside the percentages. Follow-up data can change the scope of the corrective action and the evidence required to close it. [Google SRE's postmortem guidance](https://sre.google/workbook/postmortem-culture/#concrete-action-items) describes making the end state verifiable.
+
 ## Looking Ahead
 
 Chapter 129 completes the curriculum with one investigation that follows a realistic user symptom through application code, delivery history, containers, cloud, network, operating system, data services, security boundaries, mitigation, causal learning, and verified design improvement.
