@@ -220,6 +220,19 @@ Flow logs are not packet capture and are not real time. Records can be delayed o
 
 Protect the log destination outside the failure and authority boundary being investigated. Define retention, query ownership, cost controls, and sensitive-address handling.
 
+### Practice: locate a missing response in VPC Flow Logs
+
+Start with the source, destination, protocol, port, time window, and logging resource. Use a custom format that includes `interface-id`, `resource-id`, `flow-direction`, `srcaddr`, `dstaddr`, `pkt-srcaddr`, `pkt-dstaddr`, `action`, and `log-status`. The following observations are synthetic.
+
+| What you find | What to check next |
+| --- | --- |
+| The source ENI has `ACCEPT OK` for traffic to TCP 443. The server has no matching application request. | Match the same path and interval at the destination ENI. Check the return path, listener, and TLS separately. The source observation only describes traffic at that point. |
+| The server's outward response has `REJECT OK`. | Compare the server subnet ACL's outbound rule and the client's inbound rule against the client's actual destination port. Inspect the security-group state and any route or appliance on the path. The record gives the action without identifying a particular rule. |
+| A zonal NAT observation has private gateway `dstaddr` of `10.42.1.9` and packet destination `pkt-dstaddr` of `198.51.100.24`. | Keep the gateway address as observation context and the packet address as the remote destination. On regional NAT records, use `resource-id` to identify the gateway because `interface-id` can be unset. |
+| The interval is marked `NODATA` or `SKIPDATA`. | `NODATA` reports no traffic in the interval. `SKIPDATA` reports a recording gap. Verify the logging scope, filters, time window, and delivery before treating absence as evidence about a particular request. |
+
+Use Reachability Analyzer to check supported configuration paths, and corroborate with a time-bounded application request in an approved test environment. [VPC Flow Logs fields](https://docs.aws.amazon.com/vpc/latest/userguide/flow-log-records.html) · [AWS flow log examples](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html) · [Reachability Analyzer](https://docs.aws.amazon.com/vpc/latest/reachability/what-is-reachability-analyzer.html).
+
 ## 18. Diagnose by control plane
 
 For a failed or unexpected path, inspect in order:
