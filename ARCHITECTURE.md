@@ -310,11 +310,22 @@ Repository conventions:
 
 `scripts/build_site.py` creates an isolated source tree, derives website navigation from `SUMMARY.md`, and builds the searchable GitHub Pages edition. The website welcome page is authored in `site/home.md`; it introduces reading paths without duplicating chapter content. Chapter descriptions for search and sharing are derived from each chapter's opening paragraph during staging. The site provides persistent part and chapter navigation, full-text search, edit links for canonical chapters, light and dark themes, previous and next navigation, chapter-specific social metadata, a sitemap, and responsive reading layouts. Website source customizations live under `site/` and `styles/site.css`.
 
+The website publishes `site-build.json` with the Git revision used by the build. Compare it with the release tag's commit when validating a release checkpoint. A preview built from a source export without Git metadata records `null`.
+
 The website build also generates `llms.txt` from that navigation. It points to the canonical Markdown files on `main` and contains no parallel chapter text. Assisted-reading guidance and answer evaluations use those chapters and their primary references as evidence.
 
 `scripts/build_book.py` assembles the reader-facing front matter, Chapters 1–129, and Engineering Patterns appendix into one revision-identified source, rewrites internal links to stable anchors, and emits a source-and-artifact hash manifest. CI renders standalone HTML, EPUB, DOCX, and PDF previews from that source.
 
 Changes pushed to `main` validate Markdown, build both publication paths, and deploy the website through GitHub Pages. Version tags invoke the release workflow, which rebuilds the five downloadable formats, records checksums, and attaches permanent artifacts to the corresponding GitHub Release.
+
+Verify the actual downloads after a release appears on GitHub. With the release tag fetched locally, download the assets into a fresh directory and check them against the tag.
+
+```bash
+gh release download v1.1.0 --dir build/verify-v1.1.0
+python scripts/check_release.py v1.1.0 build/verify-v1.1.0
+```
+
+The checker verifies five downloadable formats, the published checksum list, the manifest revision and date, and the recorded source files at the tag. Use the published website deployment separately to verify the live reading edition.
 
 Generated files live under ignored `build/`; Markdown remains the only authored content source. Website and publication builds must be reproducible from a clean checkout.
 

@@ -18,6 +18,23 @@ For each chapter:
 
 Start with the decision you need to make. Use the linked chapters to find the relevant system boundary, then write down the observation that will tell you whether your next step worked.
 
+### Make a first change in an unfamiliar repository
+
+Start in a checkout you are authorized to work on. Identify the project and the state you received before running setup or changing a file.
+
+```bash
+git rev-parse --show-toplevel
+git status --short --branch
+git log -1 --oneline
+```
+
+1. Read the repository's setup and contribution instructions. Find the runtime version, dependency setup, and local check used for the area you will touch. Compare the command with the relevant CI job if the documentation and build configuration disagree.
+2. Run the smallest documented check for that area before editing. Record the revision, the command, and its result. If the baseline fails, keep its diagnostic so you can distinguish a pre-existing problem from a regression.
+3. Locate the behavior from a caller, test, or user-visible output. Use [text search](handbook/terminal/16-searching-text-and-working-with-regular-expressions.md) to find where the behavior is defined and tested. For a bug, use [minimal reproduction](handbook/observability/119-reproducing-failures-and-building-minimal-cases.md) to choose one case that exposes it.
+4. Make the smallest change that produces the expected result. Run the focused check again and verify a nearby behavior that should still work. Use [staging and coherent commits](handbook/git/26-staging-and-making-coherent-commits.md) to inspect the actual diff before sharing it.
+
+A reviewer should be able to read the expected behavior, reproduce it on that revision, and see which command verified the change. For an end-to-end practice repository, use [A Complete Git Change Lifecycle](handbook/git/36-a-complete-git-change-lifecycle.md).
+
 ### Recover a Git change
 
 Start with [the working tree, index, and HEAD](handbook/git/25-the-working-tree-index-and-head.md) to locate the change. [Undoing Changes and Recovering Work](handbook/git/33-undoing-changes-and-recovering-work.md) helps you choose a recovery path based on where the change lives and whether others already depend on it. Verify the resulting diff and branch history before sharing the recovery.
