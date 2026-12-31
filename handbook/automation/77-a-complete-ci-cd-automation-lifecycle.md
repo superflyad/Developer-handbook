@@ -627,6 +627,18 @@ Then trace recovery forward: detect failure, stop rollout, identify prior compat
 
 The audit fails if any link relies on a mutable name, expired evidence, inaccessible artifact, undocumented credential, or manual step no one can reproduce.
 
+### Practice: confirm that the intended check ran
+
+A change fixes how a worker reads a retry limit. The review requires the focused configuration check. Inspect the job record for the proposed commit before accepting a green workflow summary.
+
+| Candidate evidence | Review decision |
+| --- | --- |
+| Lint and packaging passed. The focused configuration job was skipped | Find which condition excluded the focused job and run the check for the exact candidate |
+| The focused job passed on the prior commit. The current workflow only built a preview | Wait for the focused check on the reviewed revision |
+| The focused case and neighboring defaults passed on the reviewed revision. A publish-only step was skipped on the draft PR | Use the executed check results for the review and leave the publish step to its release trigger |
+
+[GitHub Actions documents the status of a skipped job](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions). An expected skip and missing evidence can appear in the same workflow. Read the condition, checked revision, and recorded result for the check that covers the affected behavior. Bring those details to the [PR review](../git/34-pull-requests-review-and-merge-policy.md).
+
 ## Common Misconceptions
 
 - “CI passing means the release is safe.” CI samples behavior; deployment adds environment and operational risk.
