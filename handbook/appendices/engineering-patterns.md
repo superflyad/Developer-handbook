@@ -115,6 +115,42 @@ An authorization policy can be evaluated separately from HTTP routing, but enfor
 
 [Layered Systems](#layered-systems), [Identity Before Authority](#identity-before-authority), and [Explicit State and Ownership](#explicit-state-and-ownership).
 
+### Practice: change the delivery mode without changing policy
+
+A reporting tool gains a dry-run mode. Its acceptance rule still rejects oversized batches. Check the decision and the publication call independently. Run the fixture in Python 3.11 or later.
+
+```python
+from unittest.mock import Mock
+
+
+def decide(record_count):
+    return "accepted" if 1 <= record_count <= 100 else "rejected"
+
+
+def process(report_id, record_count, *, apply, publish):
+    decision = decide(record_count)
+    if apply and decision == "accepted":
+        publish(report_id)
+    return decision
+
+
+for record_count, expected in ((20, "accepted"), (101, "rejected")):
+    writer = Mock()
+    preview = process("r17", record_count, apply=False, publish=writer)
+    writer.assert_not_called()
+
+    result = process("r17", record_count, apply=True, publish=writer)
+    assert result == preview == expected
+    if expected == "accepted":
+        writer.assert_called_once_with("r17")
+    else:
+        writer.assert_not_called()
+
+    print(record_count, result, "writer calls", writer.call_count)
+```
+
+[Python's mock assertions](https://docs.python.org/3.14/library/unittest.mock.html#unittest.mock.Mock.assert_not_called) let the test observe the attempted effect without calling a real publisher. The review has separate questions about the decision and the effect. Carry the decision fixtures forward when the product rule changes. Carry the call assertions forward when the delivery mechanism changes. Use the [automation testing chapter](../automation/73-testing-linting-and-type-checking-automation.md) to add a separate integration check for the actual publisher.
+
 ## Composition over Complexity
 
 ### Intent
