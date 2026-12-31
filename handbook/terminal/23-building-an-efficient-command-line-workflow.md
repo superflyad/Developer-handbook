@@ -530,6 +530,56 @@ mv -- valid-api.log logs/api.log
 
 The parser should name `logs/api.log` and the malformed line. The report should remain byte-for-byte equal to the saved copy. Restore the fixture between experiments. Try a missing `logs` directory next, then change one well-formed record so the resulting count disagrees with the expected report. Identify whether each case fails during traversal, parsing, or semantic validation.
 
+### Practice: reproduce a change in launch directory
+
+A terminal and a runner can launch the same program with the same arguments and start it in different directories. Use Python 3.11 or later to isolate that difference. The two temporary directories each contain a valid file with the same name, so either launch can succeed while reading different data. Predict which profile the program will print before running it.
+
+```python
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+PROBE = """
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1]).resolve()
+print(Path.cwd().name, path.parent.name, path.read_text(encoding="utf-8").strip())
+"""
+
+
+def launch(directory, config):
+    result = subprocess.run(
+        [sys.executable, "-c", PROBE, str(config)],
+        cwd=directory, capture_output=True, text=True, check=True, timeout=5,
+    )
+    return result.stdout.strip()
+
+
+with TemporaryDirectory() as work:
+    project = Path(work) / "project"
+    runner = Path(work) / "runner"
+    for directory, value in ((project, "intended"), (runner, "alternate")):
+        directory.mkdir()
+        (directory / "profile.txt").write_text(value, encoding="utf-8")
+
+    observations = (
+        launch(project, "profile.txt"),
+        launch(runner, "profile.txt"),
+        launch(runner, project / "profile.txt"),
+    )
+    for observation in observations:
+        print(observation)
+    assert observations == (
+        "project project intended",
+        "runner runner alternate",
+        "runner project intended",
+    )
+```
+
+[Python's subprocess documentation](https://docs.python.org/3.14/library/subprocess.html#subprocess.Popen) specifies the child working directory through `cwd`. The first two lines identify the difference at the file input even though both runs succeed. The third holds the runner's directory fixed and changes how the input is specified. Apply [configuration provenance](../automation/72-configuration-secrets-logging-and-observability.md) to record the resolved non-secret path and its source. In a real handoff, record the launcher, starting directory, selected configuration source, and the smallest change that restores the expected result.
+
 ## References
 
 - [Readline history commands](https://www.gnu.org/software/bash/manual/html_node/Commands-For-History.html)
