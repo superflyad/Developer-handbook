@@ -142,6 +142,23 @@ Headroom also supports:
 
 State which events may coincide. Reserving separate headroom for every impossible combination wastes money; assuming no failures during deployment is unsafe.
 
+### Practice: check a failure budget against surviving-zone limits
+
+A service normally runs in three zones. Each zone can sustain 500 work units per second at the service latency objective. Before the incident, A serves 310 units, B serves 300, and C serves 290. A work unit is normalized to the same resource cost across these measurements. Zone C fails. Its traffic initially shifts unevenly because readers can only use replicas that hold their workload.
+
+| Work after losing C | Zone A | Zone B |
+| --- | ---: | ---: |
+| Existing demand | 310 | 300 |
+| Traffic displaced from C | 210 | 80 |
+| Recovery work | 40 | 40 |
+| Total work units per second | 560 | 420 |
+
+Decide whether the fleet's aggregate reserve leaves each survivor within budget. Then recalculate if only 20 of A's work units can move to B without breaking data placement or freshness constraints.
+
+The aggregate has 20 units of spare capacity, and A is 60 units beyond its own limit. Moving the eligible 20 units brings A to 540 and B to 440. If 40 units of A's recovery work can safely wait, deferring them brings A back to its nominal ceiling. That still leaves A with zero local reserve for a burst. If recovery work has a deadline, find capacity or explicitly reduce lower-priority demand with its owner before counting that relief.
+
+Repeat the calculation with the largest expected tenant skew, a deployment in progress, and the work required to restore redundancy. Validate the assumed routing and per-zone cost with a bounded experiment. [AWS's static stability guidance](https://builder.aws.com/content/3K9SiqiJ369TGkkGzqPM95BuYWI/static-stability-using-availability-zones) explains the purpose of having usable capacity in surviving zones. [Google SRE's overload guidance](https://sre.google/sre-book/handling-overload/) discusses measuring work cost and configuring where excess demand can go.
+
 ## 9. Scale vertically before distributing by reflex
 
 Vertical scaling gives one node more CPU, memory, storage, or I/O. It can be the simplest safe response when the engine, budget, and recovery model support it.
