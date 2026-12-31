@@ -81,6 +81,64 @@ Ambient thread-local state often fails in asynchronous runtimes where work chang
 
 Trace context is correlation metadata, not authentication or authorization. Never trust tenant or subject authority merely because it arrived beside a valid trace identifier.
 
+### Practice: test trace correlation across a reused worker
+
+A service submits work to a shared thread executor from two requests. The first task is queued and the caller leaves its request context before the worker executes it. Predict which correlation ID should appear in each completion and what an unassociated maintenance job should see.
+
+Use this Python 3 fixture. It captures caller context at submission and executes each job inside the captured context. The context value is a synthetic correlation identifier.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import Context, ContextVar, copy_context
+from threading import Event
+
+
+correlation = ContextVar("correlation", default=None)
+worker_entered = Event()
+release_worker = Event()
+
+
+def read_correlation():
+    return correlation.get()
+
+
+def hold_worker():
+    worker_entered.set()
+    if not release_worker.wait(timeout=3):
+        raise TimeoutError("Fixture did not release the worker")
+
+
+def submit(executor, request_id):
+    token = correlation.set(request_id)
+    try:
+        captured = copy_context()
+        return executor.submit(captured.run, read_correlation)
+    finally:
+        correlation.reset(token)
+
+
+with ThreadPoolExecutor(max_workers=1) as executor:
+    blocked = executor.submit(Context().run, hold_worker)
+    try:
+        assert worker_entered.wait(timeout=2)
+        first = submit(executor, "request-a")
+        second = submit(executor, "request-b")
+        unrelated = executor.submit(Context().run, read_correlation)
+        assert correlation.get() is None
+    finally:
+        release_worker.set()
+    blocked.result(timeout=3)
+    assert first.result(timeout=3) == "request-a"
+    assert second.result(timeout=3) == "request-b"
+    assert unrelated.result(timeout=3) is None
+
+print("Each queued task used its own captured context.")
+```
+
+The worker's reuse does not determine the request identity. Each queued task observes the context captured while its request was active. The fixture starts a clean context for maintenance work. In a traced service, use the framework's documented context propagation support, or capture and restore context at an owned executor boundary. For out-of-process work, propagate only the approved carrier fields rather than treating local context as transferable authority.
+
+[Python's context variable documentation](https://docs.python.org/3/library/contextvars.html#contextvars.copy_context) describes copying and entering a context. [OpenTelemetry context propagation](https://opentelemetry.io/docs/concepts/context-propagation/) explains the role of context in keeping related telemetry together.
+
 ## 5. Treat incoming context as untrusted
 
 External callers can supply malformed, repeated, colliding, or deliberately expensive tracing headers. Apply protocol limits, parsing validation, and trust-boundary policy. A service may restart a trace at a secure boundary and link to the upstream context when correlation value does not justify propagating the original identifier.
@@ -121,6 +179,65 @@ Record producer, broker or queue delay where observable, receive, and process op
 Use links when one operation has several causes, such as a batch consumer, or when a new trace represents a long-running continuation. Do not select one arbitrary message as the parent of a 500-message batch and imply that the other 499 did not contribute.
 
 Retries should be visible as attempts without changing the semantic operation identity.
+
+### Practice: preserve both causes of a batch consumer
+
+Two producers send messages from separate traces. A worker processes them together and records one batch span. Predict which spans share a trace and which span identifiers the worker can use to find both producers.
+
+In a disposable Python environment, install `opentelemetry-sdk==1.46.2` with `python -m pip install opentelemetry-sdk==1.46.2`. The fixture passes two [W3C Trace Context](https://www.w3.org/TR/trace-context/) carriers through in-memory dictionaries and inspects finished spans without a broker, collector, or tracing backend.
+
+```python
+from opentelemetry.context import Context
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.sdk.trace.sampling import ALWAYS_ON
+from opentelemetry.trace import Link, SpanKind, get_current_span
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+provider = TracerProvider(sampler=ALWAYS_ON, shutdown_on_exit=False)
+exporter = InMemorySpanExporter()
+provider.add_span_processor(SimpleSpanProcessor(exporter))
+tracer = provider.get_tracer("handbook.batch")
+propagator = TraceContextTextMapPropagator()
+
+try:
+    messages = []
+    for name in ("create message a", "create message b"):
+        carrier = {}
+        with tracer.start_as_current_span(name, context=Context(), kind=SpanKind.PRODUCER):
+            propagator.inject(carrier)
+        messages.append(carrier)
+
+    message_contexts = [
+        get_current_span(propagator.extract(carrier)).get_span_context()
+        for carrier in messages
+    ]
+    assert all(context.is_valid and context.is_remote for context in message_contexts)
+    links = [Link(context) for context in message_contexts]
+    with tracer.start_as_current_span(
+        "process batch", context=Context(), links=links, kind=SpanKind.CONSUMER
+    ):
+        with tracer.start_as_current_span("write projection") as update:
+            update.set_attribute("example.items", len(messages))
+
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    batch = spans["process batch"]
+    projection = spans["write projection"]
+    assert batch.parent is None
+    assert projection.parent.span_id == batch.context.span_id
+    assert projection.context.trace_id == batch.context.trace_id
+    producers = [spans[name] for name in ("create message a", "create message b")]
+    expected = {(item.context.trace_id, item.context.span_id) for item in producers}
+    actual = {(link.context.trace_id, link.context.span_id) for link in batch.links}
+    assert len({batch.context.trace_id, *(item.context.trace_id for item in producers)}) == 3
+    assert actual == expected and len(batch.links) == 2
+    print("The batch links both producers; its child stays in the batch trace.")
+finally:
+    provider.shutdown()
+```
+
+The normal parent edge keeps projection timing with the batch. The two links point to causal evidence in separate traces. OpenTelemetry's [messaging span conventions](https://opentelemetry.io/docs/specs/semconv/messaging/messaging-spans/#consumer-spans) use message-creation links for batch consumers. A service may also have an ambient parent for processing, such as a request that delivered the batch. The explicit empty context in this lab makes the batch a separate root. Confirm that the backend exposes links and that sampling retains the producer evidence needed for your investigation. A link can still be present when its target span is missing from storage.
 
 ## 8. Interpret timestamps as imperfect measurements
 

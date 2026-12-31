@@ -2,6 +2,19 @@
 
 This handbook should be read progressively, but it is also designed for later reference.
 
+## Choose a route across parts
+
+Follow a route when one task crosses the boundaries covered by different parts. Start with the first uncertain step and carry the evidence into the next chapter.
+
+| Work in progress | Establish the starting evidence | Carry it into the next decision | Bring back |
+| --- | --- | --- | --- |
+| A local change works on one machine | [Inspect the operating-system context](handbook/operating-systems/49-a-cross-platform-operating-system-investigation.md) | [Verify the proposed Git change](handbook/git/36-a-complete-git-change-lifecycle.md) | A failing and passing invocation, plus the revision and environment for each |
+| A local build needs to become a deployment | [Trace the CI delivery lifecycle](handbook/automation/77-a-complete-ci-cd-automation-lifecycle.md) | [Verify the container delivery handoff](handbook/containers/89-a-complete-container-delivery-workflow.md) | The tested source revision, produced image identity, and runtime observation |
+| A request fails through several services | [Locate the first unproven network boundary](handbook/networking/63-a-complete-network-troubleshooting-workflow.md) | [Follow the investigation across application layers](handbook/observability/129-a-complete-cross-layer-engineering-investigation.md) | One correlated request and an explicit observation or open question at each boundary |
+| A proposed design needs a recovery plan | [Name the recovery requirement and affected users](handbook/system-design/117-a-complete-system-design-review.md) | [Trace the infrastructure change and rollback conditions](handbook/aws/105-infrastructure-as-code-and-a-complete-aws-delivery-lifecycle.md) | A named owner, known-good configuration, and a test that distinguishes recovery from a successful deployment |
+
+Use the part introductions below for sequential study. For a task you can practice without infrastructure, use a local exercise in the linked chapter to make the first observation and record which later checks need a shared environment.
+
 ## During initial learning
 
 Work through chapters in order within each part. Later chapters assume the mental models established earlier. Do not rush to memorize commands before understanding the system they operate on.
@@ -14,9 +27,30 @@ For each chapter:
 4. Test the idea in real work.
 5. Record questions, failures, and better examples for future revisions.
 
+### Repeat a practice with one assumption changed
+
+After a practice works once, change one assumption. Write what you expect to observe and run the smallest safe check that could show you were wrong.
+
+1. Name the boundary the example tests. Identify the tool, the input it received, and where you can read the result.
+2. Save a baseline command and result from a disposable workspace.
+3. Change one input, state, or environment setting. Predict which observation should change and which should stay stable.
+4. Compare the result with your prediction. Write the first check you would run if the same symptom appeared in a different tool.
+
+For example, start with [Git's working tree and index](handbook/git/25-the-working-tree-index-and-head.md). Edit a tracked file in a practice repository, then stage that edit. Before staging, predict what `git diff` and `git diff --staged` will show. After staging, identify which comparison moved. The transferable check is to name both sides of a comparison before interpreting its output. Apply the same check to an environment diff when reading [a container delivery result](handbook/containers/89-a-complete-container-delivery-workflow.md).
+
 ## During daily engineering work
 
 Start with the decision you need to make. Use the linked chapters to find the relevant system boundary, then write down the observation that will tell you whether your next step worked.
+
+### Rehearse a report change across three boundaries
+
+A report producer will add an optional column and move publication into a job. Rehearse the change using the linked disposable fixtures. Each step answers a different question about the proposed release.
+
+1. [Check the existing consumer contracts](handbook/appendices/engineering-patterns.md#practice-check-compatibility-from-the-readers-side). Run both readers on the original and expanded CSV. Record the supported consumer that would fail and the compatibility condition that has to hold before the rollout.
+2. [Verify the proposed snapshot](handbook/git/36-a-complete-git-change-lifecycle.md#practice-test-the-files-the-reviewer-will-receive). Compare the failing staged candidate and passing working files before staging the repair. Record the candidate tree identity with its check result.
+3. [Rehearse an interrupted publication](handbook/automation/74-idempotency-state-retries-and-recovery.md#practice-publish-only-a-validated-report). Record the report readers can open after interruption and after a successful retry. If a service drains a queue before a rollout, use the [drain fixture](handbook/automation/76-scheduling-concurrency-and-work-queues.md#practice-verify-that-shutdown-drained-admitted-work) to check which job can still change the report.
+
+Finish with a review note that names the compatibility condition, the tested source state, and the last report readers can still access after failure. If the named-column reader passes while a supported positional reader fails, record how the positional reader will remain supported or be upgraded before approval.
 
 ### Make a first change in an unfamiliar repository
 
@@ -34,6 +68,20 @@ git log -1 --oneline
 4. Make the smallest change that produces the expected result. Run the focused check again and verify a nearby behavior that should still work. Use [staging and coherent commits](handbook/git/26-staging-and-making-coherent-commits.md) to inspect the actual diff before sharing it.
 
 A reviewer should be able to read the expected behavior, reproduce it on that revision, and see which command verified the change. For an end-to-end practice repository, use [A Complete Git Change Lifecycle](handbook/git/36-a-complete-git-change-lifecycle.md).
+
+### Write the first-change brief
+
+Before editing an unfamiliar repository, write down the result you need to change and what would show the change is safe. Save the note in your working record or the draft review.
+
+| Record | Example |
+| --- | --- |
+| Behavior someone observed | A job with an explicit retry limit of zero retries anyway |
+| Expected contract | Zero disables retries. An omitted limit uses the default |
+| Baseline check | Reproduce zero with one fixture and check the omitted and positive-limit cases on the same revision |
+| Narrow change | Correct limit selection and add the zero-case regression test |
+| Finish condition | The zero-case check passes, the omitted and positive cases still pass, and the proposed diff covers the selected behavior |
+
+Name the observable outcome before deciding which module owns it. If reproducing the behavior reveals that existing callers depend on the current result, verify their contract and revisit the proposed scope. Keep a minimal fixture and its setup alongside the change so the reviewer can reproduce the claim. For a shared change, carry that baseline into [the review-ready handoff](handbook/git/34-pull-requests-review-and-merge-policy.md).
 
 ### Recover a Git change
 
@@ -60,9 +108,30 @@ Write the user-facing behavior before implementation details. Put the tested rev
 
 Use [Deciding What to Automate](handbook/automation/64-deciding-what-to-automate.md) to identify the inputs, outputs, and people who own the decision. Use [Idempotency, State, Retries, and Recovery](handbook/automation/74-idempotency-state-retries-and-recovery.md) to design for a rerun after interruption. Test a successful run, a repeated run, and a failure after one step has changed state.
 
+### Follow a change from commit to deployment
+
+Use this route when a change passed locally and the next question is whether the shared environment received the tested result.
+
+1. [Identify the reviewed snapshot](handbook/git/36-a-complete-git-change-lifecycle.md). Save the revision and the focused check that covers the behavior.
+2. [Read the build and release record](handbook/automation/77-a-complete-ci-cd-automation-lifecycle.md). Find the artifact identity and the check that tested that artifact. Record the target environment and any approval that applies to it.
+3. [Inspect the deployed workload](handbook/containers/89-a-complete-container-delivery-workflow.md). Match the expected artifact to what is running, then verify the user-visible behavior. Record the expected rollback target before interpreting a partial rollout.
+
+If any identities disagree, stop at the first mismatch. Record the expected value, observed value, where you found each one, and the team that owns the transition. That gives a reviewer a specific place to start.
+
 ### Evaluate a service design
 
 Start with [requirements and the system model](handbook/system-design/106-from-requirements-to-a-system-model.md). Use [the complete design review](handbook/system-design/117-a-complete-system-design-review.md) to check the proposed interfaces, data ownership, failure behavior, and operating responsibilities. Leave the review with a decision and the evidence that would lead you to revisit it.
+
+### Hand off an ongoing investigation
+
+Use the [incident response chapter](handbook/observability/127-incident-response-and-operational-coordination.md) to transfer response ownership and the [cross-layer investigation](handbook/observability/129-a-complete-cross-layer-engineering-investigation.md) to preserve the evidence. Give the incoming responder one record they can act on.
+
+- Name the affected operation and cohort, the time window in UTC, and the latest user-visible signal.
+- State what was changed, who owns any action still running, and the condition for the next mitigation or rollback.
+- Record the strongest observation, where it was made, and the hypothesis it supports.
+- Identify the largest remaining uncertainty and a check that would change the response. Ask the incoming owner to confirm that they have the next action.
+
+For example, if a rollback check passed for existing sessions and failures continue in new sessions, record the two cohorts separately. Include the observed revision and probe for the successful check. Assign a new-session check with an owner and a time for the result. Continue diagnosis from that open observation.
 
 ## With an AI assistant
 
@@ -78,7 +147,40 @@ depend on a product version or current service behavior. Tell me what the
 chapter does not establish. Then give me one scenario to reason through.
 ```
 
+### Check a version-sensitive claim against the running program
+
+When a recap says an example requires a particular feature, identify the implementation version that supplies it. An application and the library it loads can have separate versions. Compare a primary reference with the actual running program.
+
+For example, [SQLite documents `RETURNING` and the version that introduced it](https://sqlite.org/lang_returning.html). [Python exposes the running SQLite library version](https://docs.python.org/3.14/library/sqlite3.html#sqlite3.sqlite_version). Save and run this fixture with the interpreter that will run the example.
+
+```python
+import sqlite3
+import sys
+from contextlib import closing
+
+print("Python", sys.version.split()[0], "SQLite", sqlite3.sqlite_version)
+with closing(sqlite3.connect(":memory:")) as database:
+    database.execute("CREATE TABLE reports (id TEXT PRIMARY KEY)")
+    row = database.execute(
+        "INSERT INTO reports VALUES (?) RETURNING id", ("r17",),
+    ).fetchone()
+    assert row == ("r17",)
+    print("RETURNING produced", row)
+```
+
+Record the source's version condition, the version you observed, and the minimal result. The fixture verifies a local statement with an inserted row. Keep transaction timing, driver behavior, and production configuration as separate claims when they matter to the example.
+
 Check the cited passage when an answer affects a production change, security boundary, data recovery plan, or cost decision. Follow the chapter's primary references for behavior that may have changed since publication. If the answer cannot identify supporting text, treat the claim as unverified and report the gap through the chapter's edit link.
+
+## Choose an environment for the observation
+
+Before running a practice, pick the smallest environment that can show the behavior you need. Write the expected observation, then check the chapter's platform, tool, and access requirements.
+
+- **Local fixture.** Use temporary files, local processes, or synthetic data to check an input, output, state transition, or recovery decision. For example, use [minimal reproductions](handbook/observability/119-reproducing-failures-and-building-minimal-cases.md) to make a failed report validation repeatable.
+- **Disposable runtime.** Use an isolated container or test cluster when the runtime supplies the behavior you need to observe. For a report worker, verify readiness and what survives a restart using [the container delivery workflow](handbook/containers/89-a-complete-container-delivery-workflow.md).
+- **Managed environment.** Use an authorized sandbox when evidence depends on service configuration, identity, quotas, or failover. Check the execution target first and follow [the infrastructure delivery workflow](handbook/aws/105-infrastructure-as-code-and-a-complete-aws-delivery-lifecycle.md) to capture execution and cleanup evidence.
+
+If the required environment is unavailable, keep the local result and state the remaining proof in concrete terms. For example, a local fixture can show how a worker handles a repeated report request. To check queue delivery in a managed environment, identify the queue and consumer configuration, then record what the actual worker receives after a timed-out attempt.
 
 ## Content workflow
 
@@ -89,6 +191,16 @@ Learn → Refine → Publish → Apply → Revisit
 ```
 
 Raw discussion should not be copied directly into the handbook. A chapter is published only after it is coherent, technically accurate, and useful without the surrounding conversation.
+
+## Record the edition used for a practice
+
+Record the chapter title, practice heading, manuscript revision, and runtime or tool version when you share a result. That gives another reader the instructions you followed and the environment where you ran them.
+
+- For a downloadable book, open the matching release in the [release list](https://github.com/superflyad/Developer-handbook/releases) and find the accompanying publication manifest. Record its `source_revision` and the release tag.
+- For the web edition, record the chapter URL and the `source_revision` from the [site build metadata](https://superflyad.github.io/Developer-handbook/site-build.json). The website follows new publication runs, so record the revision when you run the practice.
+- For a checkout, use `git rev-parse HEAD`. If you modified the example, keep the diff or describe the changed input alongside the revision.
+
+When a result differs between editions, compare the practice text at those revisions first. Then compare the tool version and configuration that affect the observed behavior. Include enough of the setup and output for someone else to distinguish a manuscript change from a runtime change.
 
 ## Source of truth
 
