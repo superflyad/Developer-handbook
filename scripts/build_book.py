@@ -14,7 +14,9 @@ import sys
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
+from posixpath import dirname, join, normpath
 from urllib.parse import quote, unquote, urlsplit
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 
@@ -261,6 +263,47 @@ def run_pandoc(source: Path, output: Path, output_format: str) -> None:
     subprocess.run(command, cwd=ROOT, check=True)
 
 
+def verify_epub_links(archive: ZipFile) -> None:
+    """Verify links between XHTML sections inside the generated EPUB."""
+    members = set(archive.namelist())
+    documents = {
+        name: ElementTree.fromstring(archive.read(name))
+        for name in sorted(members)
+        if name.endswith(".xhtml")
+    }
+    identifiers = {
+        name: {node.attrib["id"] for node in document.iter() if "id" in node.attrib}
+        for name, document in documents.items()
+    }
+    for name, document in documents.items():
+        for link in document.iter("{http://www.w3.org/1999/xhtml}a"):
+            href = link.get("href", "")
+            destination = urlsplit(href)
+            if destination.scheme or destination.netloc or not (destination.path or destination.fragment):
+                continue
+            target = name
+            if destination.path:
+                target = normpath(join(dirname(name), unquote(destination.path)))
+            fragment = unquote(destination.fragment)
+            missing_fragment = fragment and target in identifiers and fragment not in identifiers[target]
+            if target not in members or missing_fragment:
+                raise RuntimeError(f"generated EPUB link has no target: {name} -> {href}")
+
+
+def verify_docx_links(archive: ZipFile) -> None:
+    """Verify references to bookmarks in the generated Word document."""
+    word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    relationship = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    document = ElementTree.fromstring(archive.read("word/document.xml"))
+    bookmarks = {node.get(word + "name") for node in document.iter(word + "bookmarkStart")}
+    for link in document.iter(word + "hyperlink"):
+        if link.get(relationship + "id"):
+            continue
+        anchor = link.get(word + "anchor")
+        if anchor and anchor not in bookmarks:
+            raise RuntimeError(f"generated DOCX link has no bookmark: {anchor}")
+
+
 def verify_artifact(path: Path, kind: str) -> None:
     if not path.is_file() or path.stat().st_size < 1000:
         raise RuntimeError(f"generated {kind} artifact is missing or unexpectedly small")
@@ -279,6 +322,10 @@ def verify_artifact(path: Path, kind: str) -> None:
                 raise RuntimeError(
                     f"generated {kind} artifact has corrupt member: {corrupt_member}"
                 )
+            if kind == "epub":
+                verify_epub_links(archive)
+            else:
+                verify_docx_links(archive)
     if kind == "html":
         parser = PublicationHTMLParser()
         parser.feed(path.read_text(encoding="utf-8"))
