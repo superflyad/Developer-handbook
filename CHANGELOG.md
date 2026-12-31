@@ -15,12 +15,18 @@ The project uses tagged editions for stable publication artifacts and records co
 - Pointed Linux kernel references at the current documentation host.
 - Weekly publication health checks with automatic tracking of failed builds.
 - A generated agent navigation index, an assisted-reading workflow, and a reusable answer evaluation set.
+- Task-based reading paths for recovering Git work, diagnosing a request, automating a workflow, and reviewing a service design.
+- A Linux documentation check that runs the directory-permission exercise directly from the chapter.
 
 ### Changed
 
 - Standardized handbook headings and punctuation, removed formulaic chapter closings, and added an editorial check for em dashes.
 - Began source-backed chapter reviews with Unix, DNS, and S3 examples.
 - Added primary references and neutral examples to the Unix process and filesystem foundations.
+- Added practical examples for publishing and recovering a file, preserving pathnames during discovery, distinguishing search failures, and validating text records.
+- Clarified shell expansion, redirections, jobs, directory search permissions, and package-source selection.
+- Added reproducible shell startup observations and a Part II capstone that validates a replacement report before publishing it.
+- Verify the publication manifest's source revision and timestamp against the tagged checkout before uploading release files.
 
 ## [1.0.0]: 2026-11-01
 
