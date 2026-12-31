@@ -271,6 +271,19 @@ Kubernetes Deployments use readiness, progress deadlines, surge and unavailable 
 
 Keep database and event changes compatible with concurrent old and new versions. Rollback the workload before removing compatibility, and test that the retained image still starts with current secrets and dependencies.
 
+### Practice: identify what stalled an ECS rolling deployment
+
+For an ECS rolling deployment with its circuit breaker enabled, collect the deployment ID, rollout state and reason, task transitions, health check results, and prior completed deployment. Trace one failing deployment through these cases:
+
+| Observation | Next evidence |
+| --- | --- |
+| Replacement tasks never reach `RUNNING`. | Check task stop reasons, placement and capacity events, image pull results, and execution-role permissions. The circuit breaker first observes the transition to `RUNNING`. |
+| Replacement tasks run and then fail load balancer, Cloud Map, or container health checks. | Check the specific health result and startup timing. A running process can still be unable to serve traffic. |
+| The first deployment fails and automatic rollback is enabled. | Look for a previous `COMPLETED` deployment. With none available, the circuit breaker stops launching new tasks and there is no built-in rollback target. |
+| The prior deployment has been selected and rollback is in progress. | Check that its digest still pulls and that its current configuration and credentials work. While the selected deployment is back in `IN_PROGRESS`, it is unavailable as another completed rollback target. Confirm the recovered service with an application request. |
+
+Correlate `SERVICE_DEPLOYMENT_FAILED` events with the deployment ID and the service's rollout reason. The events tell you what the deployment controller observed. The application probe establishes the user-visible result. [ECS deployment circuit breaker](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html) · [ECS CloudWatch deployment alarms](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-alarm-failure.html).
+
 ## 18. EKS manages a control plane, not your whole platform
 
 In EKS standard, AWS manages the Kubernetes control plane and its highly available infrastructure. The customer still owns workload manifests, namespaces, RBAC, admission policy, network behavior, node groups, add-ons, storage classes, observability, backup of application state, and upgrades within the documented boundary.
