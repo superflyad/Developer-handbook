@@ -111,6 +111,10 @@ th {
     padding: 0;
   }
 
+  pre.sourceCode:not(.numberSource) code > span > a[aria-hidden="true"][tabindex="-1"]:empty {
+    display: none;
+  }
+
   a {
     color: inherit;
     text-decoration: underline;
