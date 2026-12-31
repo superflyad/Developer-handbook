@@ -56,7 +56,7 @@ The `v1.0.0` release was built from the tagged commit `2366046`. Its public mani
 | Networking | 50–63 | Chapter 55 had initial scoped source work in PR #17. The part remains queued for a complete review. |
 | Automation | 64–77 | Scoped source checks and example results are recorded in the [automation review evidence](#automation-review-evidence). |
 | Containers | 78–89 | Scoped source checks and exercise results are recorded in the [container review evidence](#evidence-for-the-container-review). |
-| AWS | 90–105 | Chapter 97 had initial scoped source work in PR #17. The part remains queued for a complete review. |
+| AWS | 90–105 | Scoped source checks and exercise results are recorded in the [AWS review evidence](#evidence-for-the-aws-review). Chapter 97 also received early source review in PR #17. |
 | System design | 106–117 | Queued. |
 | Observability | 118–129 | Queued. |
 
@@ -107,6 +107,19 @@ The [Git roadmap](https://github.com/superflyad/Developer-handbook/pull/71) and 
 | 88–89 | [Rollout capacity and readiness](https://github.com/superflyad/Developer-handbook/pull/137) and [release packet consistency](https://github.com/superflyad/Developer-handbook/pull/138). | The offline models reproduced a successful zero-surge update, a capacity stall, delayed availability, and mismatched index, platform, and configuration evidence. They use synthetic data and leave live Kubernetes and registry policy outside the test. |
 
 The [Part VII roadmap](https://github.com/superflyad/Developer-handbook/pull/139) links the cases to their prerequisites and tells readers which observations to retain. The hosted experiments exercised Linux Docker Engine with pinned fixture images. Alternative runtimes, Windows containers, macOS host behavior, and production deployments remain outside their scope.
+
+### Evidence for the AWS review
+
+| Chapters | Scope | Verified examples and limits |
+| --- | --- | --- |
+| 90–92 | [Applied quota scope](https://github.com/superflyad/Developer-handbook/pull/141), [Region enablement and authorization](https://github.com/superflyad/Developer-handbook/pull/142), and [IAM request trace](https://github.com/superflyad/Developer-handbook/pull/143). | Local models reject an applied value from the wrong scope, unapproved deployment permissions, and missing identity permission. The access trace supports a narrow policy subset and uses synthetic context. |
+| 93–94 | [Zonal and regional NAT](https://github.com/superflyad/Developer-handbook/pull/144), [route state](https://github.com/superflyad/Developer-handbook/pull/145), and [subnet boundary policy](https://github.com/superflyad/Developer-handbook/pull/146). | AWS sources confirmed regional gateway modes, AZ expansion, and pricing structure. Offline tests distinguish literal defaults, narrower blackhole routes, and ACL checks between two subnets that share a policy. |
+| 95–96 | [EC2 replacement evidence](https://github.com/superflyad/Developer-handbook/pull/147) and [CloudFront methods and cache fields](https://github.com/superflyad/Developer-handbook/pull/148). | Synthetic inventory distinguishes template ID from version and pending from applied metadata settings. Configuration tests cover CloudFront method sets, representation dimensions, origin identity inputs, and disabled caching for the example's personalized path. |
+| 97–100 | [S3 lifecycle windows](https://github.com/superflyad/Developer-handbook/pull/149), [EFS mount coverage and EBS retention](https://github.com/superflyad/Developer-handbook/pull/150), [database recovery objectives](https://github.com/superflyad/Developer-handbook/pull/151), and [DynamoDB global consistency](https://github.com/superflyad/Developer-handbook/pull/152). | Local checks exercise S3 noncurrent aging, mount targets in the wrong AZs, an application restore that misses its required recovery point, and the explicit read mode and unsupported features of MRSC. |
+| 101–102 | [SQS duplicate delivery and acknowledgment](https://github.com/superflyad/Developer-handbook/pull/153) and [Lambda partial batch responses](https://github.com/superflyad/Developer-handbook/pull/154). | SQLite preserves a single committed effect after the database is reopened and a new receipt handle arrives. A synthetic Lambda batch returns failed IDs for Standard queues and failed plus unfinished IDs for FIFO queues. |
+| 103–105 | [Workload caller identity](https://github.com/superflyad/Developer-handbook/pull/155), [secret rotation evidence](https://github.com/superflyad/Developer-handbook/pull/156), and [Terraform saved plan staleness](https://github.com/superflyad/Developer-handbook/pull/157). | Local models reject a platform role observed inside a workload and a rotation without verified consumer adoption. Terraform 1.4.7 and 1.17.3 both rejected a stale saved plan after a second writer and retained the winning value in disposable Windows local state. |
+
+The [Part VIII roadmap](https://github.com/superflyad/Developer-handbook/pull/158) links decisions to the relevant chapters and the evidence to collect. The exercises used synthetic data and local tools. AWS data-plane behavior, costs for a specific account, and live deployment or recovery procedures were reviewed by reference within the listed scope.
 
 ## Delivery review after the content audit
 
