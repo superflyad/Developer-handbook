@@ -221,6 +221,77 @@ The queue visibility timeout must exceed the function's maximum processing and d
 
 Chapter 101's duplicate and DLQ rules still apply; Lambda does not remove them.
 
+### Practice: confirm which Lambda records will be retried
+
+The Lambda mapping expects SQS message IDs in `itemIdentifier`. Chapter 101 used receipt handles for an application-owned delete call. Here the event source mapping owns deletion. Enable `ReportBatchItemFailures` on the mapping to use this response.
+
+Use these synthetic records to predict the effect of a failure on the second record. A Standard queue batch can continue with later records. The FIFO example stops the batch at the first failure and reports all unprocessed records after it.
+
+```python
+import unittest
+from collections.abc import Callable
+from unittest.mock import Mock, call
+
+
+class RecordFailure(Exception):
+    """This record was processed unsuccessfully and should be retried."""
+
+
+def process_batch(
+    records: list[dict[str, str]],
+    apply_record: Callable[[dict[str, str]], None],
+    *,
+    fifo: bool,
+) -> dict[str, list[dict[str, str]]]:
+    failures = []
+    for index, record in enumerate(records):
+        try:
+            apply_record(record)
+        except RecordFailure:
+            failures.append(record["messageId"])
+            if fifo:
+                failures.extend(item["messageId"] for item in records[index + 1:])
+                break
+    return {
+        "batchItemFailures": [{"itemIdentifier": failed_id} for failed_id in failures]
+    }
+
+
+class PartialBatchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.records = [
+            {"messageId": f"message-{name}", "receiptHandle": f"handle-{name}"}
+            for name in ("first", "second", "third")
+        ]
+
+    def test_standard_batch_reports_one_failure_and_continues(self) -> None:
+        apply = Mock(side_effect=[None, RecordFailure("second record"), None])
+        response = process_batch(self.records, apply, fifo=False)
+        self.assertEqual(
+            {"batchItemFailures": [{"itemIdentifier": "message-second"}]}, response
+        )
+        self.assertEqual([call(record) for record in self.records], apply.call_args_list)
+
+    def test_fifo_reports_failed_and_unprocessed_records(self) -> None:
+        apply = Mock(side_effect=[None, RecordFailure("second record")])
+        response = process_batch(self.records, apply, fifo=True)
+        self.assertEqual(
+            {"batchItemFailures": [
+                {"itemIdentifier": "message-second"},
+                {"itemIdentifier": "message-third"},
+            ]},
+            response,
+        )
+        self.assertEqual([call(record) for record in self.records[:2]], apply.call_args_list)
+
+    def test_unhandled_error_has_no_partial_success_response(self) -> None:
+        apply = Mock(side_effect=[None, RuntimeError("handler failed")])
+        with self.assertRaises(RuntimeError):
+            process_batch(self.records, apply, fifo=False)
+```
+
+Save the code as `test_partial_batch.py` and run `python -m unittest -v test_partial_batch.py`. The fixture treats `RecordFailure` as a handled failed outcome. An unhandled exception can replay earlier successful effects, so keep those effects idempotent even when partial responses are enabled. [AWS Lambda SQS error handling](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html#services-sqs-batchfailurereporting).
+
 ## 16. API Gateway is a public contract and policy point
 
 API Gateway creates REST, HTTP, and WebSocket APIs. For a request-response Lambda backend, start by comparing HTTP APIs and REST APIs:
