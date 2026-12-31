@@ -292,45 +292,28 @@ Manual changes inside a running container create snowflake state that disappears
 
 ## 20. Complete example: a signal-aware service
 
-This standard-library example uses an event to move signal handling into normal control flow. It reports startup, returns a nonzero status for a synthetic service failure, and includes a POSIX integration test that sends `SIGTERM` to the real process:
+This standard-library example records a stop signal in a variable and performs shutdown in normal control flow. It reports startup, returns a nonzero status for a synthetic service failure, and includes a POSIX integration test that sends `SIGTERM` to the real process.
 
 ```python
 from __future__ import annotations
 
 import argparse
 import os
+import selectors
 import signal
 import subprocess
 import sys
-import threading
 import time
 import unittest
 from pathlib import Path
 
 
-class ShutdownState:
-    def __init__(self) -> None:
-        self.event = threading.Event()
-        self.lock = threading.Lock()
-        self.first_signal: int | None = None
-        self.requests = 0
-
-    def request(self, signum: int) -> bool:
-        with self.lock:
-            first = not self.event.is_set()
-            if first:
-                self.first_signal = signum
-            self.requests += 1
-            self.event.set()
-            return first
-
-
 def run_service(*, fail_after_start: bool = False) -> int:
-    shutdown = ShutdownState()
+    stop_signal: int | None = None
 
     def request_stop(signum: int, _frame: object) -> None:
-        first = shutdown.request(signum)
-        print(f"STOP_REQUESTED signal={signum} first={first}", flush=True)
+        nonlocal stop_signal
+        stop_signal = signum
 
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
@@ -340,9 +323,10 @@ def run_service(*, fail_after_start: bool = False) -> int:
         print("synthetic service failure", file=sys.stderr, flush=True)
         return 7
 
-    while not shutdown.event.wait(timeout=0.1):
-        pass
+    while stop_signal is None:
+        time.sleep(0.1)
 
+    print(f"STOP_REQUESTED signal={stop_signal}", flush=True)
     print("STOPPING admission=closed", flush=True)
     # Finish or checkpoint bounded work here.
     print("STOPPED clean=true", flush=True)
@@ -351,36 +335,42 @@ def run_service(*, fail_after_start: bool = False) -> int:
 
 class LifecycleTests(unittest.TestCase):
     def test_service_failure_returns_nonzero(self) -> None:
-        self.assertEqual(run_service(fail_after_start=True), 7)
+        process = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--serve", "--fail"],
+            text=True,
+            capture_output=True,
+            timeout=5,
+        )
+        self.assertEqual(process.returncode, 7)
+        self.assertIn("synthetic service failure", process.stderr)
+        self.assertNotIn("STOPPED", process.stdout)
 
     @unittest.skipIf(os.name == "nt", "POSIX signal delivery required")
     def test_sigterm_stops_real_process_cleanly(self) -> None:
-        process = subprocess.Popen(
+        with subprocess.Popen(
             [sys.executable, str(Path(__file__).resolve()), "--serve"],
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-        )
-        assert process.stdout is not None
-        ready = process.stdout.readline().strip()
-        self.assertRegex(ready, r"^READY pid=\d+$")
+        ) as process:
+            try:
+                assert process.stdout is not None
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    self.assertTrue(selector.select(timeout=5), "readiness timed out")
+                ready = process.stdout.readline().strip()
+                self.assertRegex(ready, r"^READY pid=\d+$")
 
-        process.send_signal(signal.SIGTERM)
-        remaining_stdout, stderr = process.communicate(timeout=5)
+                process.send_signal(signal.SIGTERM)
+                remaining_stdout, stderr = process.communicate(timeout=5)
 
-        self.assertEqual(process.returncode, 0, stderr)
-        self.assertIn("STOP_REQUESTED", remaining_stdout)
-        self.assertIn("STOPPED clean=true", remaining_stdout)
-
-    def test_stop_handler_is_idempotent_at_the_state_boundary(self) -> None:
-        shutdown = ShutdownState()
-
-        self.assertTrue(shutdown.request(signal.SIGTERM))
-        self.assertFalse(shutdown.request(signal.SIGINT))
-
-        self.assertTrue(shutdown.event.is_set())
-        self.assertEqual(shutdown.first_signal, signal.SIGTERM)
-        self.assertEqual(shutdown.requests, 2)
+                self.assertEqual(process.returncode, 0, stderr)
+                self.assertIn("STOP_REQUESTED", remaining_stdout)
+                self.assertIn("STOPPED clean=true", remaining_stdout)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate(timeout=5)
 
 
 def main() -> int:
@@ -407,18 +397,22 @@ python test_service_lifecycle.py
 python test_service_lifecycle.py --serve --fail
 ```
 
-On POSIX, the test launches the saved file, waits for readiness, delivers a real `SIGTERM`, and verifies clean exit. The test is explicitly skipped on Windows because Windows process termination and console-control events have different semantics.
+On POSIX, the test launches the saved file, waits up to five seconds for readiness, delivers `SIGTERM`, and verifies clean exit. Its cleanup owns only the child it launched. On Windows the suite runs the failure-exit test and skips POSIX signal delivery.
 
-In an approved disposable container environment, use a digest-pinned Python base and this runtime configuration:
+Python signal handlers run in the main Python thread. The handler records the requested signal without taking a lock or writing a log. Repeated signals can update the flag, and shutdown still runs once outside the handler. This example checks the flag on a short polling interval. A service blocked on external work must design its own bounded wake-up and shutdown path.
+
+In an approved disposable container environment, use a digest-pinned Python base and save this Dockerfile next to the service file:
 
 ```dockerfile
+ARG PYTHON_IMAGE
+FROM ${PYTHON_IMAGE}
 STOPSIGNAL SIGTERM
 COPY --chown=65532:65532 test_service_lifecycle.py /app/service.py
 USER 65532:65532
 ENTRYPOINT ["python", "/app/service.py", "--serve"]
 ```
 
-Start it, wait for `READY`, issue the platform's graceful stop, and measure the interval to `STOPPED`. Then start with `--fail`, verify exit status 7, and inspect how the selected restart policy responds instead of guessing.
+Build with `--build-arg "PYTHON_IMAGE=$PYTHON_IMAGE"` and run the resulting image in a disposable container. Wait for `READY pid=1`, issue a graceful stop, and check the final logs and exit code. Run another instance with `--fail` as the extra argument and verify exit status 7. Use the ID returned by each successful start when inspecting or removing that instance.
 
 ## 21. Test every lifecycle boundary
 
@@ -513,7 +507,9 @@ It prevents forced shutdowns, zombie accumulation, hidden failures, restart stor
 
 ## Practical Observation
 
-Run the lifecycle tests on a POSIX host and then inside the final image. Record the effective command, PID tree, `SIGTERM` delivery, shutdown duration, emitted state transitions, and exit status. Repeat with one child process and prove it is reaped before the container exits.
+Run the lifecycle tests on a POSIX host, then launch the final image from the disposable Dockerfile. Wait for `READY pid=1` in its logs before issuing `docker stop --timeout 5` with the container's ID. Read the logs and use `docker inspect --format '{{.State.ExitCode}}'` on that stopped container. A clean stop records `STOP_REQUESTED`, `STOPPING`, and `STOPPED clean=true`, with exit code 0.
+
+Run a second instance with `--fail` appended to the image reference. Expect a startup line, the synthetic error on stderr, and exit code 7. Keep the two IDs with your observations and remove those lab containers when finished. This service spawns no children. A service that does spawn children also needs a test that observes their termination and reaping.
 
 ## Looking Ahead
 
@@ -528,4 +524,5 @@ Process replacement is safe only when state has a deliberate home. Chapter 83 se
 - [OCI Runtime Specification: Runtime and lifecycle](https://specs.opencontainers.org/runtime-spec/runtime/)
 - [Linux `pid_namespaces(7)` manual page](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html)
 - [Linux `signal(7)` manual page](https://man7.org/linux/man-pages/man7/signal.7.html)
+- [Python: Signal handler execution and synchronization limits](https://docs.python.org/3.14/library/signal.html#execution-of-python-signal-handlers)
 - [Linux `wait(2)` manual page](https://man7.org/linux/man-pages/man2/wait.2.html)

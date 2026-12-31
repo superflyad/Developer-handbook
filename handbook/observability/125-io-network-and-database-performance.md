@@ -294,6 +294,64 @@ Do not add an index because one slow query mentions a column. Verify the plan an
 
 Sometimes a sequential scan is correct for a small table or a query returning much of the data.
 
+### Practice: remove a sort without changing the query's result
+
+The task board loads the three most recently updated tasks for one tenant. Several tasks can share the same update time. The query uses task identity as a tie-breaker, so the limit returns a deterministic page. Predict which parts of the execution plan change after adding a composite index whose leading tenant key matches the equality filter and whose next keys match the ordering.
+
+Run this fixture with Python 3 and SQLite. It prints the planner's evidence before and after altering only the index.
+
+```python
+from contextlib import closing
+import sqlite3
+
+
+query = """
+SELECT task_id, title
+FROM tasks
+WHERE tenant_id = ?
+ORDER BY updated_at DESC, task_id DESC
+LIMIT 3
+"""
+scope = ("green",)
+
+
+def explain(db):
+    return [row[-1] for row in db.execute("EXPLAIN QUERY PLAN " + query, scope)]
+
+
+with closing(sqlite3.connect(":memory:")) as db:
+    db.execute("""
+        CREATE TABLE tasks (
+            task_id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL,
+            updated_at INTEGER NOT NULL, title TEXT NOT NULL
+        )
+    """)
+    db.executemany("INSERT INTO tasks VALUES (?, ?, ?, ?)", [
+        (1, "green", 20, "Review"),
+        (2, "green", 20, "Prepare"),
+        (3, "green", 30, "Publish"),
+        (4, "blue", 40, "Draft"),
+        (5, "green", 10, "Archive"),
+    ])
+    before_plan = explain(db)
+    before_rows = db.execute(query, scope).fetchall()
+
+    db.execute("""
+        CREATE INDEX tasks_tenant_updated
+        ON tasks (tenant_id, updated_at DESC, task_id DESC)
+    """)
+    after_plan = explain(db)
+    after_rows = db.execute(query, scope).fetchall()
+
+assert before_rows == after_rows == [(3, "Publish"), (2, "Prepare"), (1, "Review")]
+print("Before:", before_plan)
+print("After:", after_plan)
+```
+
+On SQLite 3.50.4, the initial plan scans the table and uses a temporary B-tree for the order. After adding the index, the plan searches by tenant and has no separate sort step. The result and tie order stay the same. Verify the detail on your SQLite version. [SQLite documents this output as interactive evidence](https://www.sqlite.org/eqp.html), and its format and plan choices can change.
+
+The query projects `title`, which is outside the index, so this test does not show a covering read. Check actual rows, buffer or I/O work, index write cost, and latency with production-like cardinality and skew before deciding whether the index improves the complete journey. See [SQLite's multi-column index explanation](https://www.sqlite.org/queryplanner.html#searching_and_sorting_with_a_multi_column_index).
+
 ## 16. Find lock and transaction contention
 
 Measure:

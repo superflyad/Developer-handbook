@@ -101,6 +101,57 @@ The protected storage, API, device, or downstream service must compare the token
 
 Fencing may be an epoch in a row condition, generation number in object metadata, or term in a replicated protocol. If the resource cannot reject stale owners, the lease cannot guarantee exclusive effects after pause or partition.
 
+### Practice: reject a resumed worker at the checkpoint store
+
+Worker A was assigned generation 41. It stalls after recording a checkpoint. A new worker, B, receives generation 42. Compare the coordinator's grant with the point at which the protected database can reject A. Predict which writes the store accepts before B activates generation 42 and after the activation commits.
+
+Run this Python 3.12 or later lab with an in-memory SQLite database. The fixture supplies the generations that an external authority would issue.
+
+```python
+from contextlib import closing
+import sqlite3
+
+
+def activate_generation(db, generation):
+    return db.execute(
+        "UPDATE migration SET generation = ? WHERE shard = 'a' AND generation < ?",
+        (generation, generation),
+    ).rowcount
+
+
+def save_checkpoint(db, generation, cursor):
+    return db.execute(
+        """
+        UPDATE migration
+        SET cursor = ?
+        WHERE shard = 'a' AND generation = ? AND cursor < ?
+        """,
+        (cursor, generation, cursor),
+    ).rowcount
+
+
+with closing(sqlite3.connect(":memory:", autocommit=True)) as store:
+    store.execute(
+        "CREATE TABLE migration (shard TEXT PRIMARY KEY, generation INTEGER, cursor INTEGER)"
+    )
+    store.execute("INSERT INTO migration VALUES ('a', 41, 10)")
+
+    assert save_checkpoint(store, 41, 12) == 1
+    assert save_checkpoint(store, 42, 14) == 0
+    assert activate_generation(store, 42) == 1
+    assert activate_generation(store, 41) == 0
+    assert save_checkpoint(store, 41, 999) == 0
+
+    assert save_checkpoint(store, 42, 14) == 1
+    assert save_checkpoint(store, 42, 13) == 0
+    assert store.execute("SELECT generation, cursor FROM migration").fetchone() == (42, 14)
+    print("Generation 42 owns the checkpoint at cursor 14.")
+```
+
+Receiving a generation from the coordinator does not activate it in a separate database. After activation, the predicate in the database update rejects any resumed worker with generation 41, even if its proposed cursor is much higher. The cursor comparison also prevents a write in generation 42 from moving the checkpoint backward. A zero-row result should lead the worker to read or reconcile the current state before proceeding.
+
+Protect generation activation so only an authorized grant can advance it. Define handoff so the new owner activates the fence before performing protected work, and enforce the generation at every effect boundary that matters. This store cannot detect an expired lease before the new generation reaches it. The [Chubby paper's sequencers](https://research.google/pubs/the-chubby-lock-service-for-loosely-coupled-distributed-systems/) illustrate why downstream resources need evidence they can check independently of a client's belief.
+
 ## 8. Distributed locks need a complete failure contract
 
 A safe lock service must define:
@@ -251,6 +302,110 @@ On uncertainty:
 - reconcile outcomes before retry.
 
 A reconnect is not proof that the old ownership survived. Watch streams can compact or miss history; perform a fresh authoritative read when the contract requires it.
+
+### Practice: rebuild a disconnected watch after compaction
+
+A coordination client last observed a board configuration at an old revision. While it was disconnected, the value changed and the server compacted its event history. Predict whether a new watch can resume at the old revision, and how the client can install the current value without missing a change that happens before its replacement watch starts.
+
+Use Python 3 and [etcd 3.7.5](https://github.com/etcd-io/etcd/releases/tag/v3.7.5) on your `PATH`. The fixture starts its own single-member server with fresh storage and client and peer listeners restricted to loopback. It uses the [etcd HTTP gateway](https://etcd.io/docs/v3.7/dev-guide/api_grpc_gateway/) and stops the server before removing the temporary directory.
+
+```python
+from base64 import b64decode, b64encode
+import json
+from pathlib import Path
+import socket
+import subprocess
+from tempfile import TemporaryDirectory
+from time import sleep
+from urllib.error import URLError
+from urllib.request import Request, urlopen
+
+
+def wire(text):
+    return b64encode(text.encode()).decode()
+
+
+def loopback_urls():
+    with socket.socket() as client, socket.socket() as peer:
+        client.bind(("127.0.0.1", 0))
+        peer.bind(("127.0.0.1", 0))
+        return tuple(f"http://127.0.0.1:{sock.getsockname()[1]}" for sock in (client, peer))
+
+
+def post(endpoint, route, fields):
+    request = Request(
+        endpoint + route,
+        data=json.dumps(fields).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    return urlopen(request, timeout=4)
+
+
+def read(endpoint, route, fields):
+    with post(endpoint, route, fields) as response:
+        return json.load(response)
+
+
+def watch(endpoint, key, revision):
+    with post(endpoint, "/v3/watch", {"create_request": {
+        "key": key, "start_revision": str(revision)
+    }}) as response:
+        for line in response:
+            result = json.loads(line)["result"]
+            if result.get("canceled") or result.get("events"):
+                return result
+    raise AssertionError("The watch ended without a terminal response or an event")
+
+
+with TemporaryDirectory() as directory:
+    client, peer = loopback_urls()
+    path = Path(directory)
+    with (path / "server.log").open("wb") as log:
+        process = subprocess.Popen([
+            "etcd", "--name", "handbook", "--data-dir", str(path / "data"),
+            "--listen-client-urls", client, "--advertise-client-urls", client,
+            "--listen-peer-urls", peer, "--initial-advertise-peer-urls", peer,
+            "--initial-cluster", f"handbook={peer}",
+        ], stdout=log, stderr=subprocess.STDOUT)
+        try:
+            for _ in range(40):
+                try:
+                    with urlopen(client + "/health", timeout=0.25) as response:
+                        if json.load(response)["health"] == "true":
+                            break
+                except (URLError, TimeoutError):
+                    if process.poll() is not None:
+                        raise RuntimeError("etcd exited during startup")
+                sleep(0.1)
+            else:
+                raise RuntimeError("etcd did not become ready")
+
+            key = wire("/handbook/board-mode")
+            prior = read(client, "/v3/kv/put", {"key": key, "value": wire("draft")})
+            current = read(client, "/v3/kv/put", {"key": key, "value": wire("review")})
+            floor = current["header"]["revision"]
+            read(client, "/v3/kv/compaction", {"revision": floor})
+            stopped = watch(client, key, int(prior["header"]["revision"]))
+            assert stopped["canceled"] and stopped["compact_revision"] == floor, stopped
+
+            snapshot = read(client, "/v3/kv/range", {"key": key})
+            assert b64decode(snapshot["kvs"][0]["value"]).decode() == "review"
+            resume = int(snapshot["header"]["revision"]) + 1
+            read(client, "/v3/kv/put", {"key": key, "value": wire("published")})
+            resumed = watch(client, key, resume)
+            event, = resumed["events"]
+            assert int(event["kv"]["mod_revision"]) == resume
+            assert b64decode(event["kv"]["value"]).decode() == "published"
+            print(f"Compacted watch canceled; snapshot and revision {resume} recovered the new value.")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=8)
+```
+
+Retrying the compacted revision cannot recreate removed events. The client instead reads a current snapshot and uses the response header's revision to resume from the next revision. The fixture deliberately writes `published` between the snapshot and the new watch. The watch retrieves that event from retained history. The snapshot establishes current state, while the replacement watch accounts for later changes.
+
+For a real prefix watch, obtain a consistent snapshot of the same key range and publish it to consumers as one new baseline. Handle another compaction during rebuild by repeating the snapshot step. A rebuilt view cannot supply a skipped event history to a consumer that must observe every transition. That consumer needs an appropriate retention and replay contract. See [etcd's watch API](https://etcd.io/docs/v3.7/learning/api/#watch-api) and [API guarantees](https://etcd.io/docs/v3.7/learning/api_guarantees/).
 
 ## 20. Design safe leader reads
 
