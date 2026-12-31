@@ -13,6 +13,34 @@ For each chapter:
 5. Review the rendered website and publication build for changes that affect navigation, code blocks, tables, or references.
 6. In the pull request, list the claims checked, sources used, examples tested, and unresolved questions. Mark the scope of review precisely. A spot check is not a full chapter review.
 
+## Second edition release plan
+
+Start the second edition from handbook revision `74a4079`. Plan for roughly 300 substantive handbook commits across the intermediate releases, with an initial minimum of 50. Count the merged changes in the final tag's ancestry. A qualifying change gives a reader a better explanation, a verified example, a new workflow, or a more usable publication surface. Incidental dependency updates and release bookkeeping stay outside the count.
+
+| Target | Reader-facing scope | Planned changes |
+| --- | --- | ---: |
+| v1.1.0 | Unix foundations, terminal practice, and safer filesystem operations | 45 |
+| v1.2.0 | Git workflows and operating-system investigations | 50 |
+| v1.3.0 | Network diagnostics and reliable automation | 50 |
+| v1.4.0 | Container delivery and AWS operations | 50 |
+| v1.5.0 | System design and production observability | 50 |
+| v1.6.0 | Learning paths, cross-chapter exercises, and the Engineering Patterns appendix | 35 |
+| v2.0.0-rc.1 | Integrated second edition for review across web and downloadable formats | 15 |
+| v2.0.0 | Final corrections, publication verification, and updated citation metadata | 5 |
+
+The counts guide planning. Assign commits once the work has a distinct reader-facing outcome.
+
+### How readers will use the second edition
+
+- Keep a progressive route through the ten parts. Open each part with the decisions a reader will be able to make and the prerequisites needed to practice them.
+- Add entry points for work in progress, such as recovering a Git change, diagnosing a failed request, making a deployment repeatable, or responding to an incident. Link each path to the canonical chapters and show what evidence tells the reader where to go next.
+- Build practice around a prediction, a safe setup, a deliberate change or failure, and a checkable result. Include recovery or cleanup where the exercise changes state. Use cross-layer exercises to test whether a model transfers across tools or environments.
+- Use the audit to track both accuracy and coverage gaps. Add new material where a reader needs a missing concept, a comparison that changes a decision, or a workflow for combining existing concepts. Give the addition a canonical home and link back to the earlier material it depends on.
+
+Each release is a usable checkpoint. Close its chapter and publication checks before tagging it, then verify the release page, the five downloadable formats, and the manifest and checksums against the tagged source. Record implementation differences and examples that could only be checked by reference. The release candidate adds an end-to-end review of navigation, accessibility, agent-assisted study, and representative exercises.
+
+The main branch uses squash merging. Keep each qualifying change in its own pull request so its substantive commit reaches the release ancestry. Use the [changelog](CHANGELOG.md) for reader-facing changes and this audit for evidence coverage.
+
 ## Coverage
 
 | Part | Chapters | Audit queue |
