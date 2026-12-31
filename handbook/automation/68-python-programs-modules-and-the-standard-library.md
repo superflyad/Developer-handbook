@@ -259,7 +259,7 @@ Do not parse a command line by joining arguments into one string and splitting a
 
 ## 11. A complete standard-library command
 
-This program normalizes names, counts them, and emits one JSON object on stdout. Diagnostics and usage remain separate:
+This program normalizes names, counts them, and emits one UTF-8 JSON object on stdout. Argument errors write diagnostics to stderr and exit with status 2.
 
 ```python
 from __future__ import annotations
@@ -317,8 +317,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     names = normalize(args.names, args.minimum_length)
     document = summarize(names)
-    json.dump(document, sys.stdout, ensure_ascii=False, sort_keys=True)
-    sys.stdout.write("\n")
+    payload = json.dumps(document, ensure_ascii=False, sort_keys=True) + "\n"
+    sys.stdout.buffer.write(payload.encode("utf-8"))
     return 0
 
 
@@ -326,9 +326,9 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-The domain functions accept and return ordinary values. `main` owns argument and stream boundaries. The guard makes import safe. The schema identifier gives consumers a named contract rather than an accidental dictionary shape.
+The domain functions accept and return ordinary values. `main` owns argument and stream boundaries. It encodes the result before writing bytes, so a caller reading the child process's stdout receives UTF-8 even when the surrounding Python text streams use another encoding. The guard allows importing the functions without invoking the command. The schema identifier names the output contract.
 
-`Counter.total()` requires a modern Python version; a project supporting older versions would use `sum(counts.values())` or raise its declared minimum.
+Use Python 3.10 or later for this example. Python 3.10 added `Counter.total()`. A project supporting earlier versions can use `sum(counts.values())` and check compatibility of the remaining syntax and library calls.
 
 ## 12. Import the behavior in tests
 
@@ -435,7 +435,7 @@ Avoid replacing a clear one-command or short pipeline with a Python application 
 
 ### How does this make me a better engineer?
 
-You can separate computation from effects and to design entry points as adapters rather than the entire program.
+You can separate computation from effects and design a small entry point around the program's stream and status contract.
 
 ### How does this reduce waste?
 
@@ -447,7 +447,16 @@ It prevents import-time incidents, duplicated parsing, untestable global state, 
 
 ## Practical Observation
 
-Save the complete command in a disposable directory. Run it with repeated mixed-case names, whitespace-only input, an invalid minimum, and redirected stdout. Import `normalize` from a separate Python process and verify that import emits nothing. Then add the unit test shown above, run it with your test tool or a direct assertion, and delete the directory.
+Save the complete command as `name_summary.py` in a disposable directory. Run each invocation and record the process status and both streams.
+
+| Invocation | Expected result |
+| --- | --- |
+| `python name_summary.py --minimum-length 4 " Alice " ALICE Bob` | Exit 0 and JSON reporting two instances of `alice`. |
+| `python name_summary.py " "` | Exit 0 and JSON with an empty count mapping and total zero. |
+| `python name_summary.py --minimum-length 0 Alice` | Exit 2, empty stdout, and a usage diagnostic on stderr. |
+| `python -c "from name_summary import normalize"` | Exit 0 with both streams empty. |
+
+Use a parent process that captures the child's stdout as bytes to check the encoding. Pass a name containing characters such as `Zoë`, decode the bytes as UTF-8, and parse them as JSON. Then use the unit test above to check the transformation without opening a subprocess.
 
 ## Looking Ahead
 
@@ -458,5 +467,7 @@ Python structure makes effect boundaries visible. Chapter 69 applies that struct
 - [Python 3.14 Tutorial](https://docs.python.org/3.14/tutorial/)
 - [Python `__main__` documentation](https://docs.python.org/3.14/library/__main__.html)
 - [Python `argparse` documentation](https://docs.python.org/3.14/library/argparse.html)
+- [Python `Counter.total()` documentation](https://docs.python.org/3.14/library/collections.html#collections.Counter.total)
+- [Python standard stream documentation](https://docs.python.org/3.14/library/sys.html#sys.stdout)
 - [Python `contextlib` documentation](https://docs.python.org/3.14/library/contextlib.html)
 - [Python Standard Library](https://docs.python.org/3.14/library/)
