@@ -630,6 +630,18 @@ The review changes the future delivery and response system. Completed documentat
 - Is the success signal an outcome rather than a deliverable?
 - Will implementation be tested before the action closes?
 
+### Practice: verify the fix reached its intended reader population
+
+A retry fix has merged and the rollout record lists three reader populations. The action says every eligible reader should honor explicit zero. Verify adoption at the worker boundary before closing the action.
+
+| Reader population | Recorded runtime and probe | Closeout status |
+| --- | --- | --- |
+| Primary workers | Candidate revision observed. Explicit zero produced no retries | Verified for the tested scope |
+| Delayed jobs | An older worker consumed a queued job. The zero case retried | Keep open and assign the queue owner the next check |
+| Low-traffic workers | Candidate deployment recorded. No matching zero probe observed | Keep open pending an observed case |
+
+Keep the matched revision, cohort definition, and measurement window with each row. Repeat a failing or missing check after the owner has acted. If a cohort is intentionally excluded from the rollout, record the approved scope and the remaining consequence rather than mixing it into the verified population. [Google SRE's postmortem guidance](https://sre.google/workbook/postmortem-culture/#concrete-action-items) treats verification as part of a concrete action. Use the [canary gate](121-metrics-slis-slos-and-actionable-alerts.md#practice-check-the-denominator-before-advancing-a-canary) to keep missing observations distinct from passing observations.
+
 ## Common Misconceptions
 
 **“Blameless means nobody is accountable.”** Blameless analysis rejects shame as a causal stopping point. It still records decisions, ownership, commitments, and verification.
