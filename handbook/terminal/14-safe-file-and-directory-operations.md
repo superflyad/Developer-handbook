@@ -44,7 +44,7 @@ mkdir -p reports/2026/september
 
 Without `-p`, a missing parent is an error. With `-p`, required parent directories are created and existing directories do not cause the same failure.
 
-Use fixed relative paths in the practice directory. If a real workflow accepts a path from elsewhere, check how it resolves and who can change its parent directories. A string prefix only compares text. Components such as `..` and symbolic links can lead to a different directory. See [Chapter 13](13-navigation-and-path-resolution.md#7-logical-and-physical-locations) for logical and physical paths.
+Use fixed relative paths in the practice directory. If a real workflow accepts a path from elsewhere, check how it resolves and who can change its parent directories. A string prefix only compares text. Components such as `..` and symbolic links can lead to a different directory. See [Chapter 13](13-navigation-and-path-resolution.md) for logical and physical paths.
 
 ## 4. `touch` primarily changes timestamps
 
