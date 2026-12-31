@@ -551,6 +551,55 @@ The pattern is about coupling, not line count. A substantial library with a narr
 
 [Composition over Complexity](#composition-over-complexity), [Stable Interfaces](#stable-interfaces), and [Separation of Concerns](#separation-of-concerns).
 
+### Practice: keep filenames intact between tools
+
+A listing tool sends three filenames to a second tool that counts their bytes. Predict which names survive whitespace splitting. Then replace the text convention with a structured payload that keeps record boundaries. Run this in Python 3.11 or later.
+
+```python
+import json
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+PRODUCER = """
+import json
+import sys
+
+print(json.dumps(sys.argv[1:]))
+"""
+CONSUMER = """
+import json
+import sys
+from pathlib import Path
+
+paths = json.load(sys.stdin)
+print(json.dumps({path: len(Path(path).read_bytes()) for path in paths}))
+"""
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    files = {"report Q2.txt": b"one", "-held.txt": b"four", "caf\u00e9.txt": b"five!"}
+    for name, content in files.items():
+        (root / name).write_bytes(content)
+
+    assert " ".join(files).split() != list(files)
+    payload = subprocess.check_output(
+        [sys.executable, "-c", PRODUCER, *files], cwd=root,
+        encoding="utf-8", timeout=5,
+    )
+    assert json.loads(payload) == list(files)
+    counted = subprocess.run(
+        [sys.executable, "-c", CONSUMER], cwd=root,
+        input=payload, capture_output=True, encoding="utf-8", check=True, timeout=5,
+    )
+    result = json.loads(counted.stdout)
+    assert result == {name: len(content) for name, content in files.items()}
+    print(f"counted {len(result)} intact filename records")
+```
+
+[The JSON standard defines the representation of strings](https://www.rfc-editor.org/rfc/rfc8259.html#section-7). This fixture passes captured output between two invocations and uses only synthetic filenames it created. Keep that data contract when replacing either tool. If a caller instead invokes a command with option parsing, use [argument vectors and explicit operand boundaries](../terminal/12-command-line-grammar-and-getting-help.md) appropriate to that command.
+
 ## Automate Repetitive Work
 
 ### Intent
