@@ -344,6 +344,7 @@ class LeasedQueue:
             raise ValueError("identifier must not be empty")
         if identifier in self.jobs:
             raise ValueError("job identifier already exists")
+        self._expire_leases()
         active = sum(
             job.status in {"ready", "in_flight"}
             for job in self.jobs.values()
@@ -370,7 +371,7 @@ class LeasedQueue:
             ):
                 self.jobs[identifier] = replace(
                     job,
-                    status="ready",
+                    status="dead" if job.attempts >= self.maximum_attempts else "ready",
                     available_at=current,
                     owner=None,
                     lease_token=None,
@@ -397,13 +398,14 @@ class LeasedQueue:
         job = eligible[0]
         token = self.next_token
         self.next_token += 1
+        deadline = current + lease_seconds
         updated = replace(
             job,
             status="in_flight",
             attempts=job.attempts + 1,
             owner=worker,
             lease_token=token,
-            lease_until=current + lease_seconds,
+            lease_until=deadline,
             last_error=None,
         )
         self.jobs[job.identifier] = updated
@@ -413,7 +415,7 @@ class LeasedQueue:
             owner=worker,
             token=token,
             attempt=updated.attempts,
-            deadline=updated.lease_until,
+            deadline=deadline,
         )
 
     def _owned_job(self, lease: Lease) -> Job:
@@ -517,6 +519,37 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(job.attempts, 3)
         self.assertEqual(job.last_error, "synthetic error")
 
+    def test_final_expiration_releases_active_capacity(self) -> None:
+        queue = LeasedQueue(
+            now=self.clock.now,
+            maximum_active=1,
+            maximum_attempts=2,
+        )
+        queue.enqueue("abandoned", "first")
+        first = queue.claim("worker-a", lease_seconds=2)
+        assert first is not None
+        self.clock.advance(2)
+
+        second = queue.claim("worker-b", lease_seconds=2)
+        assert second is not None
+        self.assertEqual(second.attempt, 2)
+        self.assertGreater(second.token, first.token)
+        with self.assertRaises(QueueFull):
+            queue.enqueue("next", "second")
+
+        self.clock.advance(2)
+        queue.enqueue("next", "second")
+
+        abandoned = queue.jobs["abandoned"]
+        self.assertEqual(abandoned.status, "dead")
+        self.assertEqual(abandoned.attempts, 2)
+        self.assertEqual(abandoned.last_error, "lease expired")
+        with self.assertRaises(LeaseLost):
+            queue.acknowledge(second)
+        next_lease = queue.claim("worker-c", lease_seconds=2)
+        assert next_lease is not None
+        self.assertEqual(next_lease.job_id, "next")
+
     def test_heartbeat_extends_only_current_lease(self) -> None:
         self.queue.enqueue("job-1", "payload")
         lease = self.queue.claim("worker-a", lease_seconds=5)
@@ -540,7 +573,7 @@ Save it as `test_queue.py` in a disposable directory and run:
 python -m unittest -v test_queue.py
 ```
 
-The queue rejects a stale acknowledgement after lease expiry because the reclaimed job has a newer token. In a real distributed system, the protected resource, not only the queue, must also enforce a fencing token or equivalent conditional write.
+The queue rejects a stale acknowledgement after lease expiry because the reclaimed job has a newer token. The protected resource in a distributed system must enforce its own fencing token or equivalent conditional write. Both an explicitly failed attempt and an expired lease consume the attempt budget. Once the last lease expires, the terminal job stops occupying active capacity.
 
 The model is deliberately single-process and not thread-safe. Production claiming, acknowledgement, and token generation require transactional atomicity in a durable queue or database. Its purpose is to make the state transitions testable before introducing product syntax.
 
@@ -626,7 +659,57 @@ It prevents overlapping damage, unbounded backlogs, retry amplification, strande
 
 ## Practical Observation
 
-Run the queue example and change the lease from ten seconds to two while advancing the clock by three. Observe the new token and stale-owner rejection. Then reduce capacity to one and confirm that admission resumes only after the active job reaches a terminal state.
+Run the queue example and compare the explicit-failure and final-expiration tests. Follow the manual clock through both claims of `abandoned` in the final-expiration test. At the first deadline the job can be claimed with a new token. At the second deadline, enqueueing the next job moves the abandoned job to `dead` and makes the slot available. Confirm that acknowledging the expired lease raises `LeaseLost` and that the next claim selects the new job. The test uses no real scheduler or sleep.
+
+### Practice: verify that shutdown drained admitted work
+
+A deployment is stopping a worker. Queue depth is zero. Before calling the worker drained, check whether an admitted job is still running. In this Python 3.11+ fixture a worker pauses after taking the job. No new tasks are admitted during the check.
+
+```python
+from queue import Queue
+from threading import Event, Thread
+
+jobs = Queue()
+jobs.put("r17")
+taken = Event()
+release = Event()
+drainer_started = Event()
+drained = Event()
+completed = []
+
+
+def worker():
+    job = jobs.get()
+    taken.set()
+    release.wait()
+    completed.append(job)
+    jobs.task_done()
+
+
+def wait_for_drain():
+    drainer_started.set()
+    jobs.join()
+    drained.set()
+
+
+worker_thread = Thread(target=worker)
+drainer = Thread(target=wait_for_drain)
+worker_thread.start()
+drainer.start()
+try:
+    assert taken.wait(5) and drainer_started.wait(5)
+    assert jobs.empty() and not drained.is_set()
+    print("waiting queue empty, admitted work still active")
+finally:
+    release.set()
+    worker_thread.join(5)
+    drainer.join(5)
+
+assert drained.is_set() and completed == ["r17"]
+print("r17 completed and the drain returned")
+```
+
+[Python's queue documentation](https://docs.python.org/3.14/library/queue.html#queue.Queue.join) describes the unfinished-task count used by `join`. In this fixture the consumer records completion before calling `task_done`. A remote work queue has its own acknowledgement and ownership rules. During shutdown, verify that admission stopped, then use the actual completion or durable handoff signal for each in-flight job. Connect that signal to the [rollout verification](77-a-complete-ci-cd-automation-lifecycle.md) before terminating a worker group.
 
 ## Looking Ahead
 
@@ -640,4 +723,5 @@ Part VI now has stable code, evidence, recovery, build, schedule, and ownership 
 - [Python concurrent execution documentation](https://docs.python.org/3.14/library/concurrency.html)
 - [Python `queue` documentation](https://docs.python.org/3.14/library/queue.html)
 - [Amazon SQS visibility timeout](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html)
+- [Amazon SQS dead-letter queue redrive policy](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html)
 - [Amazon SQS at-least-once delivery](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/standard-queues-at-least-once-delivery.html)

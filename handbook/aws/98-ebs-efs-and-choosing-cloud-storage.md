@@ -178,6 +178,41 @@ Restore drills should measure time from incident declaration to validated applic
 
 Retention and copy policy should cover accidental deletion, ransomware or administrator compromise, Regional recovery, and regulatory needs. Snapshot lock or separately governed backup vaults may strengthen independence when required.
 
+### Practice: estimate initialization separately from recovery
+
+A restore plan creates thirty EBS volumes from snapshots with 40 GiB of snapshot data each. The new volumes are 100 GiB each. Use `FullSnapshotSizeInBytes` for the initialization estimate, rather than the new volume's capacity. At a requested 200 MiB/s, each volume needs about 205 seconds to initialize. With a 5,000 MiB/s applied regional quota, and no existing requests using it, up to 25 such initializations fit in one wave. Verify the applied quota and in-progress use in the recovery Region. [EBS volume initialization](https://docs.aws.amazon.com/ebs/latest/userguide/initalize-volume.html).
+
+```python
+import unittest
+
+
+MIB = 1024**2
+GIB = 1024**3
+
+
+def initialization_plan(snapshot_bytes, volume_count, rate_mib_s, available_mib_s):
+    if not 100 <= rate_mib_s <= 300:
+        raise ValueError("initialization rate must be 100 through 300 MiB/s")
+    slots = available_mib_s // rate_mib_s
+    if slots < 1:
+        raise ValueError("insufficient available regional initialization capacity")
+    bytes_per_second = rate_mib_s * MIB
+    seconds_per_wave = (snapshot_bytes + bytes_per_second - 1) // bytes_per_second
+    waves = (volume_count + slots - 1) // slots
+    return slots, waves, seconds_per_wave
+
+
+class InitializationPlanTests(unittest.TestCase):
+    def test_full_snapshot_data_drives_time_and_regional_rate_drives_wave_size(self):
+        self.assertEqual(initialization_plan(40 * GIB, 30, 200, 5000), (25, 2, 205))
+
+    def test_requested_rate_must_fit_available_capacity(self):
+        with self.assertRaisesRegex(ValueError, "insufficient"):
+            initialization_plan(40 * GIB, 30, 200, 150)
+```
+
+Save as `test_initialization_plan.py` and run `python -m unittest -v test_initialization_plan.py`. The arithmetic estimates two waves and approximately 410 seconds of initialization under the example's assumptions. Allow separate time for provisioning, filesystem and database recovery, and business validation. Fast snapshot restore is a different option. Check the exact snapshot, destination AZ, and available fast restore credits, and leave the provisioned initialization rate unset when it is intended to use fast snapshot restore. [EBS fast snapshot restore](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-fast-snapshot-restore.html).
+
 ## 11. EBS encryption follows the volume and snapshot chain
 
 EBS encryption covers data at rest, data moving between volume and instance, snapshots, and volumes created from encrypted snapshots. Account-level encryption by default helps prevent accidental unencrypted creation. Customer-managed KMS keys add policy and revocation control but also add a recovery dependency.
@@ -377,7 +412,7 @@ For each, define detection, application behavior, data-loss bound, recovery time
 
 ## 24. Make storage selection executable
 
-The following standard-library lab encodes a small requirements-to-service decision and validates the surrounding protection contract. Specialized cluster filesystems and managed databases intentionally require a separate review.
+This local exercise checks whether a storage choice fits a workload's interface and failure scope. For EFS it checks client Availability Zone IDs against available mount targets. The example requires local mounts for each planned client AZ. Regional EFS supports one mount target per AZ, while One Zone EFS supports a single mount target in the file system's AZ. [AWS EFS mount targets](https://docs.aws.amazon.com/efs/latest/ug/accessing-fs.html#about-mount-targets).
 
 ```python
 from __future__ import annotations
@@ -392,13 +427,16 @@ class StorageRequirement:
     survive_instance_loss: bool
     survive_az_loss_without_restore: bool
     data_loss_tolerated: bool
+    client_azs: frozenset[str] = frozenset()
 
 
 def choose_service(requirement: StorageRequirement) -> str:
     if requirement.access_model == "object":
         return "s3"
     if requirement.access_model == "shared-file":
-        return "efs-regional" if requirement.survive_az_loss_without_restore else "efs-one-zone"
+        if requirement.survive_az_loss_without_restore or len(requirement.client_azs) > 1:
+            return "efs-regional"
+        return "efs-one-zone"
     if requirement.access_model == "block":
         if requirement.shared_writers:
             raise ValueError("shared block writers require a specialized cluster review")
@@ -423,7 +461,7 @@ class StorageContract:
     performance_tested: bool
     lifecycle_owner: str
     ebs_delete_on_termination: bool | None = None
-    efs_mount_targets: int | None = None
+    efs_available_mount_target_azs: frozenset[str] = frozenset()
 
     def validate(self) -> None:
         expected = choose_service(self.requirement)
@@ -431,50 +469,89 @@ class StorageContract:
             raise ValueError(f"access contract requires {expected}")
         if not self.encrypted_at_rest:
             raise ValueError("persistent storage must be encrypted at rest")
-        if self.selected_service == "efs-regional" and not self.encrypted_in_transit:
-            raise ValueError("shared file traffic must use TLS")
-        if self.selected_service == "efs-regional":
-            if self.efs_mount_targets is None or self.efs_mount_targets < 2:
-                raise ValueError("Regional EFS needs mount targets in client AZs")
-        if self.selected_service == "ebs" and self.ebs_delete_on_termination is None:
-            raise ValueError("EBS deletion behavior must be explicit")
+        if self.selected_service.startswith("efs-"):
+            if not self.encrypted_in_transit:
+                raise ValueError("shared file traffic must use TLS")
+            clients = self.requirement.client_azs
+            targets = self.efs_available_mount_target_azs
+            if not clients:
+                raise ValueError("EFS client AZs must be explicit")
+            if self.requirement.survive_az_loss_without_restore and len(clients) < 2:
+                raise ValueError("AZ-loss requirements need a second client AZ in this plan")
+            if self.selected_service == "efs-one-zone" and len(targets) != 1:
+                raise ValueError("One Zone EFS needs one available mount target")
+            if missing := clients - targets:
+                raise ValueError(f"EFS lacks available mount targets in client AZs: {sorted(missing)}")
+        if self.selected_service == "ebs":
+            if self.ebs_delete_on_termination is None:
+                raise ValueError("EBS deletion behavior must be explicit")
+            if self.requirement.survive_instance_loss and self.ebs_delete_on_termination:
+                raise ValueError("EBS volume must survive instance termination")
         if not self.requirement.data_loss_tolerated:
             if not self.backup_enabled or not self.restore_tested:
                 raise ValueError("durable data needs tested backup and restore")
         if not self.performance_tested:
             raise ValueError("storage performance must be workload-tested")
-        if not self.lifecycle_owner:
+        if not self.lifecycle_owner.strip():
             raise ValueError("storage lifecycle needs an owner")
 ```
 
 Tests cover semantic mismatches rather than vendor labels:
 
 ```python
+from dataclasses import replace
 import unittest
 
 from storage_contract import StorageContract, StorageRequirement, choose_service
 
 
+def regional_contract() -> StorageContract:
+    requirement = StorageRequirement(
+        access_model="shared-file",
+        shared_writers=True,
+        survive_instance_loss=True,
+        survive_az_loss_without_restore=True,
+        data_loss_tolerated=False,
+        client_azs=frozenset({"use2-az1", "use2-az2"}),
+    )
+    return StorageContract(
+        requirement=requirement,
+        selected_service="efs-regional",
+        encrypted_at_rest=True,
+        encrypted_in_transit=True,
+        backup_enabled=True,
+        restore_tested=True,
+        performance_tested=True,
+        lifecycle_owner="platform-storage",
+        efs_available_mount_target_azs=requirement.client_azs,
+    )
+
+
 class StorageContractTests(unittest.TestCase):
     def test_regional_shared_file_contract_is_accepted(self) -> None:
-        requirement = StorageRequirement(
-            access_model="shared-file",
-            shared_writers=True,
-            survive_instance_loss=True,
-            survive_az_loss_without_restore=True,
-            data_loss_tolerated=False,
+        regional_contract().validate()
+
+    def test_mount_targets_in_other_zones_do_not_cover_client_azs(self) -> None:
+        contract = replace(
+            regional_contract(),
+            efs_available_mount_target_azs=frozenset({"use2-az1", "use2-az3"}),
         )
-        StorageContract(
-            requirement=requirement,
-            selected_service="efs-regional",
-            encrypted_at_rest=True,
-            encrypted_in_transit=True,
-            backup_enabled=True,
-            restore_tested=True,
-            performance_tested=True,
-            lifecycle_owner="platform-storage",
-            efs_mount_targets=3,
-        ).validate()
+        with self.assertRaisesRegex(ValueError, "use2-az2"):
+            contract.validate()
+
+    def test_one_zone_shared_files_still_require_tls(self) -> None:
+        contract = regional_contract()
+        requirement = replace(
+            contract.requirement,
+            survive_az_loss_without_restore=False,
+            client_azs=frozenset({"use2-az1"}),
+        )
+        with self.assertRaisesRegex(ValueError, "use TLS"):
+            replace(
+                contract, requirement=requirement,
+                selected_service="efs-one-zone", encrypted_in_transit=False,
+                efs_available_mount_target_azs=requirement.client_azs,
+            ).validate()
 
     def test_shared_file_requirement_rejects_ebs(self) -> None:
         requirement = StorageRequirement(
@@ -502,6 +579,15 @@ class StorageContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "deletion behavior"):
             contract.validate()
 
+    def test_durable_ebs_cannot_delete_on_termination(self) -> None:
+        requirement = StorageRequirement("block", False, True, False, False)
+        contract = StorageContract(
+            requirement, "ebs", True, True, True, True, True, "database",
+            ebs_delete_on_termination=True,
+        )
+        with self.assertRaisesRegex(ValueError, "must survive instance termination"):
+            contract.validate()
+
     def test_untested_restore_is_rejected(self) -> None:
         requirement = StorageRequirement("object", True, True, True, False)
         contract = StorageContract(
@@ -521,7 +607,7 @@ Save the blocks as `storage_contract.py` and `test_storage_contract.py`, then ru
 python -m unittest -v test_storage_contract.py
 ```
 
-The selector demonstrates reasoning, not a universal product recommendation. A production verifier should inspect authorized read-only inventory for EBS attachment and deletion settings, types, performance, encryption, snapshots, initialization, EFS type, mount targets, policies, access points, encryption, lifecycle, backup, metrics, and instance-store mappings. It must not attach, resize, mount, snapshot, restore, or delete storage during validation.
+Compare the set of client AZs with the mount-target AZs instead of counting targets. Then confirm each intended mount path using DNS, network policy, TLS, and filesystem authorization evidence. A matching set establishes target placement only. For EBS, check that attachment deletion settings follow the workload's persistence requirement. [AWS EC2 volume preservation after termination](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/preserving-volumes-on-termination.html). A production verifier should inspect authorized read-only inventory for EBS attachment and deletion settings, types, performance, encryption, snapshots, initialization, EFS type, mount targets, policies, access points, encryption, lifecycle, backup, metrics, and instance-store mappings. It must not attach, resize, mount, snapshot, restore, or delete storage during validation.
 
 ## 25. Review a storage choice
 
