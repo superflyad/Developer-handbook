@@ -51,9 +51,27 @@ jobs:
 
       - name: Build publication formats
         run: |
-          echo "SOURCE_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-          echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
-          python scripts/build_book.py --formats html epub docx pdf
+          revision=$(git rev-parse HEAD)
+          source_epoch=$(git show -s --format=%ct HEAD)
+          env -u GITHUB_SHA SOURCE_REVISION="$revision" SOURCE_DATE_EPOCH="$source_epoch" \
+            python scripts/build_book.py --formats html epub docx pdf
+
+          python - "$revision" "$source_epoch" <<'PY'
+          import json
+          import sys
+          from datetime import UTC, datetime
+          from pathlib import Path
+
+          expected_revision, epoch = sys.argv[1:]
+          expected_date = datetime.fromtimestamp(int(epoch), UTC).isoformat()
+          manifest = json.loads(
+              Path("build/publication-manifest.json").read_text(encoding="utf-8")
+          )
+          if manifest["source_revision"] != expected_revision:
+              raise SystemExit("Publication manifest revision differs from the tagged source")
+          if manifest["source_date"] != expected_date:
+              raise SystemExit("Publication manifest date differs from the tagged source")
+          PY
 
       - name: Prepare release assets
         run: |
