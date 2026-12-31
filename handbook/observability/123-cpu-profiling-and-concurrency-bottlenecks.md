@@ -208,7 +208,7 @@ print(f"Elapsed seconds: calculate={elapsed[1]:.3f}, wait={elapsed[2]:.3f}")
 print(f"Thread CPU seconds: calculate={cpu[1]:.3f}, wait={cpu[2]:.3f}")
 ```
 
-The wait accumulates elapsed time while using little thread CPU. The calculation remains visible in both readings, with exact times affected by runtime overhead, timer resolution, and scheduling. A slow dependency often calls for a latency, queue, or blocked-time investigation before changing local computation. Conversely, a hot CPU profile tells you where the measured thread runs. Use a separate workload measurement to decide whether a change improves the user-facing latency or throughput.
+The wait accumulates elapsed time while using little thread CPU. The calculation remains visible in both readings, with exact times affected by runtime overhead, timer resolution, and scheduling. The profiles measure separate executions with different instrumentation costs. To quantify off-CPU time, collect the two clocks around the same unprofiled execution before comparing their elapsed intervals. A slow dependency often calls for a latency, queue, or blocked-time investigation before changing local computation. Conversely, a hot CPU profile tells you where the measured thread runs. Use a separate workload measurement to decide whether a change improves the user-facing latency or throughput.
 
 [Python's timing documentation](https://docs.python.org/3.14/library/time.html#time.thread_time) defines the two clocks. Its [profiling documentation](https://docs.python.org/3.14/library/profile.html#using-a-custom-timer) describes explicit timer choice and the meaning of cumulative time. The fixture's sleep stands in for a known wait. A real elapsed profile alone cannot identify the waiting resource.
 
