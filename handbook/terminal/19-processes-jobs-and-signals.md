@@ -351,6 +351,36 @@ printf 'practice status=%s\n' "$status"
 
 The important observation is the change from a running foreground job to a stopped job and then a background job that terminates. A signal-derived `wait` status is greater than 128 under POSIX. The exact value depends on the shell and signal number. If the timer already expired, start a new practice job before issuing another signal.
 
+### Practice: inspect the result of terminating a child
+
+A task runner stops a child that exceeded its allowed runtime. Check what the parent can record about the child's exit. This Python 3.11+ fixture launches a child whose only work is to sleep. It terminates only that child.
+
+```python
+import os
+import signal
+import subprocess
+import sys
+
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+try:
+    assert child.poll() is None
+    child.terminate()
+    result = child.wait(timeout=5)
+finally:
+    if child.poll() is None:
+        child.kill()
+        child.wait(timeout=5)
+
+if os.name == "posix":
+    assert result == -signal.SIGTERM
+    print("terminated by POSIX signal", -result)
+else:
+    assert result != 0
+    print("Windows termination exit status", result)
+```
+
+Log which termination operation the caller used and what exit status it observed. On POSIX, Python represents a signal termination with a negative return code. On Windows, `terminate()` invokes the process termination API. A terminated child cannot be assumed to have finished application cleanup. See [Python's process termination and return-code documentation](https://docs.python.org/3.14/library/subprocess.html#subprocess.Popen.terminate).
+
 ## References
 
 - [Bash job control basics](https://www.gnu.org/software/bash/manual/html_node/Job-Control-Basics.html)
