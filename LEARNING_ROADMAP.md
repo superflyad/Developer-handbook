@@ -379,6 +379,19 @@ Chapters 37–49 are drafted, one chapter per commit with its own table-of-conte
 
 Part V follows data from one process to another across local, routed, and cloud networks. It builds from frames and addressing to application protocols, security boundaries, and evidence-driven troubleshooting.
 
+### Choose a starting point
+
+If you are learning the stack, start with the [loopback HTTP experiment](handbook/networking/50-a-packets-journey-through-the-network-stack.md#practical-observation). Predict what the TCP connection and HTTP response will show before running it. Continue in chapter order to see which additional observations a remote path requires.
+
+| What you see at work | Start here | Bring this evidence to the next step |
+| --- | --- | --- |
+| A name is missing, points somewhere unexpected, or resolves differently for another client | [DNS and name resolution](handbook/networking/55-dns-and-name-resolution.md), then [selected routes](handbook/networking/54-routing-gateways-and-path-selection.md) | Record the exact name, address family, and resolver context. For one returned address, record the selected interface and next hop. |
+| A service cannot accept a connection, or messages arrive incomplete | [Socket ownership](handbook/networking/56-sockets-ports-and-endpoint-ownership.md), then [UDP boundaries](handbook/networking/57-udp-datagrams-and-message-boundaries.md) or [TCP framing](handbook/networking/58-tcp-reliability-flow-control-and-connection-state.md) | Record the listener tuple and its owner. Compare the actual receive result with the transport and message framing the application expects. |
+| The connection reaches a service but identity verification fails | [TLS service identity](handbook/networking/60-tls-certificates-and-public-key-trust.md) or [SSH host identity](handbook/networking/61-ssh-tunnels-and-remote-access-boundaries.md) | Record the requested name, actual endpoint, client trust context, and exact error. |
+| The request reaches an HTTP endpoint and returns an unexpected status | [HTTP semantics](handbook/networking/59-http-semantics-and-api-behavior.md), then [intermediary evidence](handbook/networking/62-firewalls-nat-proxies-and-traffic-distribution.md) | Record the method, destination, status, and request ID. Identify which component generated the response before assigning ownership. |
+
+Close the exercise with the [incident handoff](handbook/networking/63-a-complete-network-troubleshooting-workflow.md#practical-observation). You should be able to name the highest boundary your evidence reaches, the missing observation, and who has access to it. The loopback labs need Python 3.10 or later. Use the diagnostic commands for your operating system when applying the same workflow to a service.
+
 ### Phase 1: Local delivery and internetworking
 
 #### Chapter 50: A Packet's Journey Through the Network Stack
@@ -493,6 +506,19 @@ Keep one chapter per commit and prefer read-only inspection or isolated labs. Pa
 
 Part VI turns understood manual work into tested, observable automation. It begins with the automation decision, develops shell and Python implementation skills, and ends with scheduled and CI/CD execution.
 
+### Take a workflow from manual to repeatable
+
+Start with [the automation decision](handbook/automation/64-deciding-what-to-automate.md#practical-observation). Record the work that remains after automation, including review, exceptions, and maintenance. Choose one workflow whose inputs, successful result, and owner you can name.
+
+| Your next decision | Chapters to use | Evidence to keep |
+| --- | --- | --- |
+| Make a shell command safe to call from another program | [Script execution](handbook/automation/65-reliable-shell-script-execution.md) and [shell control flow](handbook/automation/66-shell-control-flow-functions-and-error-handling.md) | A valid run and a failed run with captured stdout, stderr, exit status, and output-path state. |
+| Turn structured input into a distributable command | [Data contracts](handbook/automation/67-structured-inputs-outputs-and-data-formats.md), [Python command structure](handbook/automation/68-python-programs-modules-and-the-standard-library.md), and [wheel verification](handbook/automation/71-python-environments-dependencies-and-packaging.md) | A rejected bad record, a parseable result, and a successful invocation of the installed command outside the source tree. |
+| Run work unattended and recover from interruption | [Configuration and events](handbook/automation/72-configuration-secrets-logging-and-observability.md), [recovery](handbook/automation/74-idempotency-state-retries-and-recovery.md), and [leases and queues](handbook/automation/76-scheduling-concurrency-and-work-queues.md) | A bounded failure report, the state after reopening a checkpoint, and the effect count after replay with the same operation key. |
+| Promote an artifact through delivery environments | [Project task interfaces](handbook/automation/75-task-runners-builds-and-repeatable-environments.md) and [the CI/CD lifecycle](handbook/automation/77-a-complete-ci-cd-automation-lifecycle.md) | The checked revision, artifact digest, target environment, post-deployment result, and recorded rollback artifact. |
+
+Use [the test-sensitivity exercise](handbook/automation/73-testing-linting-and-type-checking-automation.md#practical-observation) to check a risky assumption before scheduling or publishing. Change one behavior in the disposable example and verify that the expected test catches it.
+
 ### Phase 1: From commands to programs
 
 #### Chapter 64: Deciding What to Automate
@@ -603,7 +629,18 @@ Examples must run in disposable directories or isolated test systems and expose 
 
 ## Part VII: Docker and Containers
 
-Part VII explains containers as constrained processes packaged with filesystem content. It progresses from image construction through runtime state, security, multi-container systems, and orchestration.
+Part VII starts with a question you can answer about a running process or an image. For the offline models, use Python 3.10 or later. For the live labs, follow the chapter's engine, image, and platform requirements and use an approved disposable Linux environment.
+
+| Decision in front of you | Start here | Keep this evidence |
+| --- | --- | --- |
+| A rebuilt image disagrees with the last release. | [Image layers](handbook/containers/79-images-layers-build-contexts-and-caches.md) and [reproducible builds](handbook/containers/80-reproducible-and-efficient-container-builds.md) | The selected platform, base and dependency identities, and the layer or configuration that changed |
+| Decide whether the artifact can be promoted. | [Registry evidence](handbook/containers/81-registries-tags-digests-and-image-provenance.md) and the [delivery capstone](handbook/containers/89-a-complete-container-delivery-workflow.md) | The approved index, selected manifest, image configuration, and verification results |
+| A service stops, restarts, or loses data. | [Process lifecycle](handbook/containers/82-container-processes-signals-and-lifecycle.md), [container storage](handbook/containers/83-container-filesystems-volumes-and-persistent-data.md), and [runtime diagnosis](handbook/containers/86-resource-limits-health-logs-and-runtime-diagnosis.md) | The stopped instance ID, exit and limit evidence, and the data visible after replacement |
+| The service responds from one place and fails from another. | [Host and peer network paths](handbook/containers/84-container-networking-ports-and-service-discovery.md) and [Compose readiness](handbook/containers/85-multi-container-applications-with-compose.md) | The caller, address, resolved target, and response for each path |
+| A workload wants broader access. | [Isolation boundaries](handbook/containers/78-why-containers-work-isolation-not-tiny-virtual-machines.md) and [least privilege](handbook/containers/87-container-security-and-least-privilege.md) | The operation it needs, the control that governs it, and what the running process observes |
+| A rollout stalls while old replicas serve. | [Orchestration and rollout capacity](handbook/containers/88-orchestration-foundations-and-kubernetes-mental-models.md) | Pending replicas, available replicas, and the placement or availability constraint preserving the current state |
+
+To finish the part, pick a previous and a candidate release identity in the [delivery capstone](handbook/containers/89-a-complete-container-delivery-workflow.md). Predict what the packet should reject if the wrong platform starts, then run that test and explain which evidence would let an operator proceed. Carry the distinction between artifact identity, runtime evidence, and operational ownership into Part VIII.
 
 ### Phase 1: Images and execution
 
@@ -701,7 +738,19 @@ Labs use disposable images, networks, volumes, and local registries or simulatio
 
 ## Part VIII: AWS and Cloud-Native Development
 
-Part VIII applies prior operating-system, network, automation, and container models to AWS. It emphasizes shared responsibility, identity-first design, managed-service tradeoffs, infrastructure as code, reliability, cost, and operational ownership.
+Use Part VIII to review an AWS design or investigate a deployed workload. The exercises use local fixtures, with Terraform required only for the saved-plan lab. Where a chapter calls for live evidence, use authorized inventory or an approved test environment and record the account and Region.
+
+| Decision in front of you | Start here | Keep this evidence |
+| --- | --- | --- |
+| Choose an account, Region, and recovery capacity. | [Shared responsibility and quotas](handbook/aws/90-cloud-computing-shared-responsibility-and-service-models.md) and [account and Region governance](handbook/aws/91-aws-accounts-organizations-regions-and-governance.md) | The account and Region, permitted actions, owner, applied quota, and recovery peak |
+| Explain a denied request or a stale credential. | [IAM request evaluation](handbook/aws/92-iam-principals-policies-roles-and-temporary-credentials.md) and [credential rotation](handbook/aws/104-encryption-secrets-configuration-and-cloud-observability.md) | The observed caller, action, resource, matching policy, and fresh connection result |
+| Trace a connection that works from only one place. | [Routing and egress](handbook/aws/93-vpcs-subnets-routes-and-address-planning.md), [subnet policy and DNS](handbook/aws/94-vpc-security-dns-and-hybrid-connectivity.md), and [edge and load-balancer delivery](handbook/aws/96-elastic-load-balancing-route-53-and-cloudfront.md) | The source, resolved address, selected route, crossing rule, and HTTP response |
+| Verify that a replacement ran the approved workload. | [EC2 launch contracts](handbook/aws/95-ec2-amis-and-elastic-compute.md) and [ECS, EKS, and ECR](handbook/aws/103-ecs-eks-ecr-and-container-platforms-on-aws.md) | The intended and observed image or AMI, template or task revision, caller identity, and application result |
+| Decide what survives a deletion or failure. | [S3 lifecycle](handbook/aws/97-s3-object-storage-and-data-lifecycle.md), [EBS and EFS](handbook/aws/98-ebs-efs-and-choosing-cloud-storage.md), [relational recovery](handbook/aws/99-rds-aurora-and-managed-relational-databases.md), and [DynamoDB access patterns](handbook/aws/100-dynamodb-caching-and-nosql-access-patterns.md) | The object version, client storage path, verified recovery outcome, or read consistency required by the workflow |
+| Diagnose duplicate or missing asynchronous work. | [Message delivery and committed effects](handbook/aws/101-sqs-sns-eventbridge-and-asynchronous-workflows.md) and [Lambda batch responses](handbook/aws/102-lambda-api-gateway-and-serverless-execution.md) | The event ID, committed effect, and the exact records acknowledged or returned for retry |
+| Decide whether an infrastructure change can proceed. | [AWS delivery capstone](handbook/aws/105-infrastructure-as-code-and-a-complete-aws-delivery-lifecycle.md) | The reviewed source and plan, target state, replacement and restore evidence, and post-change application checks |
+
+Finish with the [saved-plan exercise](handbook/aws/105-infrastructure-as-code-and-a-complete-aws-delivery-lifecycle.md#10-bind-approval-to-an-immutable-plan). Predict which plan survives, then explain how a team would review the next change. Carry that evidence into Part IX by naming the state, owner, and observable outcome for each design decision.
 
 ### Phase 1: Cloud boundaries and identity
 
@@ -831,6 +880,21 @@ AWS examples favor local validation, emulation where faithful, free or low-cost 
 
 Part IX develops a repeatable design method for systems whose requirements exceed one component. It emphasizes explicit constraints, tradeoffs, failure modes, evolution, and decision records over interview-style memorization.
 
+### Choose the design decision you need to make
+
+Start with the decision blocking a design review. Bring the output from the chapter into [the complete design review](handbook/system-design/117-a-complete-system-design-review.md) so reviewers can challenge the same assumptions.
+
+| If you need to decide | Start here | Bring to the review |
+| --- | --- | --- |
+| What success means for a user journey | [Requirements and system model](handbook/system-design/106-from-requirements-to-a-system-model.md) | The initiating event, the visible result, its clock, and the eligible population |
+| How a client can safely change shared state | [Interface contracts](handbook/system-design/107-interfaces-contracts-and-evolution.md) and [transaction isolation](handbook/system-design/110-consistency-transactions-and-concurrent-change.md) | A stale-write or concurrent-history test and the client's next step after a conflict |
+| Where data belongs and what will become hot | [Storage selection](handbook/system-design/108-data-models-and-storage-selection.md) and [capacity and partitioning](handbook/system-design/109-capacity-partitioning-and-horizontal-scale.md) | A declared invariant, the hottest key's work, and the cross-partition read cost |
+| Whether derived or asynchronous state is safe | [Caching](handbook/system-design/111-caching-as-a-consistency-tradeoff.md) and [messaging](handbook/system-design/112-messaging-events-and-asynchronous-workflows.md) | A delayed fill or failed publication history, with the authoritative state identified |
+| Which component owns work during a failure | [Coordination](handbook/system-design/113-coordination-leadership-and-distributed-time.md) and [failure containment](handbook/system-design/114-resilience-timeouts-retries-and-failure-containment.md) | The mechanism that fences late effects, the remaining deadline, and the owner of unfinished cleanup |
+| Whether a decision can survive a permission change or a failed rehearsal | [Multi-tenant boundaries](handbook/system-design/115-security-privacy-and-multi-tenant-boundaries.md) and [architecture decisions](handbook/system-design/116-architecture-decisions-tradeoffs-and-evolution.md) | The enforcement points and the evidence that would reopen the decision |
+
+A useful review output names what can proceed, what needs a rehearsal, and the exact failure that would stop a rollout. Use the capstone's shadow-index comparison to practice making that decision from evidence.
+
 ### Phase 1: Requirements and boundaries
 
 #### Chapter 106: From Requirements to a System Model
@@ -928,6 +992,22 @@ Each design chapter must show competing options and failure consequences, not on
 ## Part X: Performance, Debugging, and Observability
 
 Part X turns uncertainty into evidence. It moves from reproducible debugging through telemetry and profiling to incident response, learning, and a complete cross-layer investigation.
+
+### Choose the next observation in an investigation
+
+Pick the row that matches your evidence gap. Keep the comparison scope, result, and remaining uncertainty so another engineer can continue without repeating the same checks.
+
+| If you see | Start here | Record before moving on |
+| --- | --- | --- |
+| A regression appears only in aggregate | [Hypothesis testing](handbook/observability/118-debugging-as-hypothesis-testing.md) and [SLIs and histograms](handbook/observability/121-metrics-slis-slos-and-actionable-alerts.md) | Matched operation populations, eligible counts, and telemetry coverage |
+| A report fails but a small repro behaves differently | [Minimal cases](handbook/observability/119-reproducing-failures-and-building-minimal-cases.md) | A failure-specific oracle, a valid reduced input, and a known passing comparison |
+| Event order or cross-service causality is unclear | [Log timestamps](handbook/observability/120-logs-and-structured-events.md) and [trace context](handbook/observability/122-traces-profiles-and-causal-context.md) | Source and observation clocks, the evidence cutoff, and the relationship between operations |
+| Latency or resource use grows under stable input | [CPU and concurrency](handbook/observability/123-cpu-profiling-and-concurrency-bottlenecks.md), [memory](handbook/observability/124-memory-allocation-and-resource-leak-diagnosis.md), and [I/O and database performance](handbook/observability/125-io-network-and-database-performance.md) | The first resource or queue that changes at a matched lifecycle point |
+| A load test appears healthy at a high requested rate | [Load testing and capacity](handbook/observability/126-load-testing-capacity-planning-and-failure-injection.md) | Intended, started, missed, and completed work, alongside latency for work that ran |
+| Impact has fallen during an active incident | [Incident coordination](handbook/observability/127-incident-response-and-operational-coordination.md) and [the cross-layer investigation](handbook/observability/129-a-complete-cross-layer-engineering-investigation.md) | The current action owner, the affected cohorts, and the evidence still required to resolve |
+| A fix merged after the incident | [Post-incident learning](handbook/observability/128-post-incident-learning-and-continuous-improvement.md) | A matched rehearsal outcome and a separate record of adoption in the intended scope |
+
+When the next observation narrows the scope, return to the matching row for that narrower question. Use the cross-layer investigation to assemble a single handoff from those observations.
 
 ### Phase 1: Reproduction and observability
 
