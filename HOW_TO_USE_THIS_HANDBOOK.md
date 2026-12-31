@@ -120,6 +120,29 @@ depend on a product version or current service behavior. Tell me what the
 chapter does not establish. Then give me one scenario to reason through.
 ```
 
+### Check a version-sensitive claim against the running program
+
+When a recap says an example requires a particular feature, identify the implementation version that supplies it. An application and the library it loads can have separate versions. Compare a primary reference with the actual running program.
+
+For example, [SQLite documents `RETURNING` and the version that introduced it](https://sqlite.org/lang_returning.html). [Python exposes the running SQLite library version](https://docs.python.org/3.14/library/sqlite3.html#sqlite3.sqlite_version). Save and run this fixture with the interpreter that will run the example.
+
+```python
+import sqlite3
+import sys
+from contextlib import closing
+
+print("Python", sys.version.split()[0], "SQLite", sqlite3.sqlite_version)
+with closing(sqlite3.connect(":memory:")) as database:
+    database.execute("CREATE TABLE reports (id TEXT PRIMARY KEY)")
+    row = database.execute(
+        "INSERT INTO reports VALUES (?) RETURNING id", ("r17",),
+    ).fetchone()
+    assert row == ("r17",)
+    print("RETURNING produced", row)
+```
+
+Record the source's version condition, the version you observed, and the minimal result. The fixture verifies a local statement with an inserted row. Keep transaction timing, driver behavior, and production configuration as separate claims when they matter to the example.
+
 Check the cited passage when an answer affects a production change, security boundary, data recovery plan, or cost decision. Follow the chapter's primary references for behavior that may have changed since publication. If the answer cannot identify supporting text, treat the claim as unverified and report the gap through the chapter's edit link.
 
 ## Choose an environment for the observation
