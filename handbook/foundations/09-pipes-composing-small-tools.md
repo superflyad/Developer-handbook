@@ -530,6 +530,39 @@ Both runs count one line, and `tee` records the partial output. In the first run
 
 Pipes carry data between process interfaces. Chapter 10 examines a different inherited interface: the environment, which supplies named configuration values when a process starts.
 
+### Practice: pass a defined record across the native boundary
+
+A native program expects JSON on standard input. A Bash pipeline carries the serialized record. A PowerShell pipeline can carry file objects before you choose how to project them into the record contract.
+
+In an empty practice directory, create `report.txt` with `python -c "from pathlib import Path; Path('report.txt').write_bytes(b'abc')"`. Save this receiver as `read_record.py`.
+
+```python
+import json
+import sys
+
+record = json.load(sys.stdin)
+assert record == {"Name": "report.txt", "Length": 3}
+print("received Name and Length")
+```
+
+In Bash, produce a JSON record with an explicit name and byte length.
+
+```bash
+python -c 'import json; from pathlib import Path; p = Path("report.txt"); print(json.dumps({"Name": p.name, "Length": p.stat().st_size}))' |
+  python read_record.py
+```
+
+In PowerShell, select the intended properties before converting to JSON for the native reader.
+
+```powershell
+Get-Item -LiteralPath report.txt |
+    Select-Object Name,Length |
+    ConvertTo-Json -Compress |
+    python read_record.py
+```
+
+Both invocations print `received Name and Length`. The child sees text in the agreed format. Keep the projection and data format explicit when replacing either producer, especially where fields contain Unicode, type-specific values, or multiple records. See [PowerShell object-to-JSON conversion](https://learn.microsoft.com/powershell/module/microsoft.powershell.utility/convertto-json).
+
 ## References
 
 - [Linux manual: `pipe(7)`](https://man7.org/linux/man-pages/man7/pipe.7.html)
