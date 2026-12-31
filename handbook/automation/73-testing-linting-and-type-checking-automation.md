@@ -518,6 +518,47 @@ It catches defects near their source, shortens diagnosis, prevents flaky reruns,
 
 Save the complete example as `test_cleanup.py` in a disposable directory and run it. Then reverse the tie-breaker, remove the protected-resource filter, and call the executor during dry-run one change at a time. Confirm that a different focused test fails for each defect. Restore the code and add one table-driven boundary case of your own.
 
+### Practice: use a negative control for a regression test
+
+A report retry must return the same receipt and produce a single delivery. A test that reads only the receipt can pass even if the destination receives two reports. Run this fixture with Python 3.11 or later and see which assertion detects the intentionally duplicated effect.
+
+```python
+def publish(receipts, send, report_id, *, repeat_effect=False):
+    if report_id in receipts:
+        if repeat_effect:
+            send(report_id)
+        return receipts[report_id]
+
+    send(report_id)
+    receipts[report_id] = "accepted"
+    return receipts[report_id]
+
+
+def inspect(repeat_effect):
+    sent = []
+    receipts = {}
+    attempts = [
+        publish(receipts, sent.append, "r17", repeat_effect=repeat_effect)
+        for _ in range(2)
+    ]
+    return attempts, sent
+
+
+for variant, injected_bug in (("correct", False), ("planted regression", True)):
+    receipts, deliveries = inspect(injected_bug)
+    assert receipts == ["accepted", "accepted"]
+    try:
+        assert deliveries == ["r17"], "report delivered more than once"
+    except AssertionError as problem:
+        assert injected_bug, problem
+        print(variant, "detected:", problem)
+    else:
+        assert not injected_bug, "the regression assertion missed the defect"
+        print(variant, "passed")
+```
+
+Before relying on a new regression test, introduce a plausible local defect and check that the intended assertion fails for the relevant reason. Revert the defect before landing the test. In a workflow whose provider can time out after receiving a request, add the [recovery fixture](74-idempotency-state-retries-and-recovery.md) at the effect boundary so the test also observes the ambiguous outcome.
+
 ## Looking Ahead
 
 Tests can expose a partial effect, but safe continuation requires the automation to know what operation it is performing and which durable transitions occurred. Chapter 74 designs idempotency, checkpoints, bounded retries, reconciliation, and recovery.
