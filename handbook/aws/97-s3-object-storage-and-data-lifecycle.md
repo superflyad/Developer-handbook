@@ -182,6 +182,66 @@ Versioning changes operations:
 
 Enable versioning before data needs recovery. It cannot reconstruct values overwritten or deleted while versioning was absent. Protect permissions that delete versions or change versioning state, and rehearse recovery without erasing forensic evidence.
 
+### Practice: select a recoverable S3 version before changing the key
+
+The current-key read returns 404, and version inventory shows a current delete marker. Use the exact key and the version ID associated with the last verified content. A listing prefix can also match another key, and a delete marker has its own version ID. A version-specific read requires `s3:GetObjectVersion` and any applicable decrypt authority. [ListObjectVersions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectVersions.html) · [Delete markers](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeleteMarker.html) · [GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html).
+
+```python
+from dataclasses import dataclass
+import unittest
+
+
+@dataclass(frozen=True)
+class Version:
+    key: str
+    version_id: str
+    latest: bool
+    delete_marker: bool = False
+
+
+def choose_recovery_read(
+    versions: tuple[Version, ...], *, key: str, verified_version_id: str
+) -> dict[str, str]:
+    exact = [version for version in versions if version.key == key]
+    if sum(version.latest for version in exact) != 1:
+        raise ValueError("expected one current inventory entry for the exact key")
+    found = [version for version in exact if version.version_id == verified_version_id]
+    if len(found) != 1 or found[0].delete_marker:
+        raise ValueError("verified data version is absent or is a delete marker")
+    return {"Key": key, "VersionId": found[0].version_id}
+
+
+VERSIONS = (
+    Version("records/order-42", "marker-3", latest=True, delete_marker=True),
+    Version("records/order-42", "bytes-2", latest=False),
+    Version("records/order-420", "neighbor-1", latest=True),
+)
+
+
+class RecoveryReadTests(unittest.TestCase):
+    def test_previous_data_version_can_be_read_without_changing_current_state(self):
+        read = choose_recovery_read(
+            VERSIONS, key="records/order-42", verified_version_id="bytes-2"
+        )
+        self.assertEqual(read, {"Key": "records/order-42", "VersionId": "bytes-2"})
+
+    def test_partial_inventory_lacks_current_state_evidence(self):
+        with self.assertRaisesRegex(ValueError, "one current inventory"):
+            choose_recovery_read(
+                (VERSIONS[1],), key="records/order-42", verified_version_id="bytes-2"
+            )
+
+    def test_neighboring_key_and_marker_cannot_supply_content(self):
+        for rejected in ("neighbor-1", "marker-3"):
+            with self.subTest(version_id=rejected):
+                with self.assertRaisesRegex(ValueError, "data version"):
+                    choose_recovery_read(
+                        VERSIONS, key="records/order-42", verified_version_id=rejected
+                    )
+```
+
+Save as `test_recovery_read.py` and run `python -m unittest -v test_recovery_read.py`. The fixture merges the object versions and delete markers from a complete synthetic listing. In an investigation, paginate the inventory, verify the content against the recovery record, and review any change that would make it current. Reading the prior version leaves the marker and other versions in place.
+
 ## 11. Object Lock adds version-level retention
 
 S3 Object Lock provides write-once-read-many protection for versioned objects. A version can have a retention period, a legal hold, or both.
