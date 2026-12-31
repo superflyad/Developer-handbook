@@ -259,11 +259,11 @@ Measure compressed transfer, unpacked storage, shared layers, cold-start behavio
 
 ## 17. A reviewable multi-stage pattern
 
-This example expects CI to supply reviewed digest-pinned Python build and runtime image references. It copies only application source from the tested stage and uses temporary bind mounts to install wheels without adding the wheel directory to a runtime layer:
+This example expects CI to supply reviewed digest-pinned Python build and runtime image references with compatible Python ABIs and platform libraries. The requirements lock lists exact versions and hashes of the complete dependency set for that environment. The download step carries those exact wheel bytes into offline installs in both stages.
 
 ```dockerfile
 # syntax=docker/dockerfile:1.19
-# check=error=true
+# check=skip=InvalidDefaultArgInFrom;error=true
 
 ARG BUILD_IMAGE
 ARG RUNTIME_IMAGE
@@ -274,13 +274,16 @@ ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
 WORKDIR /src
 COPY requirements.lock ./
 RUN --mount=type=cache,target=/root/.cache/pip \
-    python -m pip wheel \
+    python -m pip download \
+      --only-binary=:all: \
       --require-hashes \
-      --wheel-dir /wheels \
-      --requirement requirements.lock && \
+      --dest /wheels \
+      --requirement requirements.lock
+RUN --network=none \
     python -m pip install \
       --no-index \
       --find-links=/wheels \
+      --only-binary=:all: \
       --require-hashes \
       --requirement requirements.lock
 
@@ -296,12 +299,14 @@ LABEL org.opencontainers.image.source="https://example.invalid/project" \
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 WORKDIR /app
-RUN --mount=type=bind,from=dependencies,source=/wheels,target=/wheels,ro \
-    --mount=type=bind,source=requirements.lock,target=/tmp/requirements.lock,ro \
+RUN --network=none \
+    --mount=type=bind,from=dependencies,source=/wheels,target=/wheels \
+    --mount=type=bind,source=requirements.lock,target=/tmp/requirements.lock \
     python -m pip install \
       --no-cache-dir \
       --no-index \
       --find-links=/wheels \
+      --only-binary=:all: \
       --require-hashes \
       --requirement /tmp/requirements.lock
 COPY --from=test --chown=65532:65532 /src/src/ /app/src/
@@ -309,26 +314,38 @@ USER 65532:65532
 ENTRYPOINT ["python", "-m", "src.main"]
 ```
 
-Replace the illustrative source label with the canonical repository. CI might invoke it as follows:
+This Dockerfile has no fallback for either base image, so it skips the build check that requires a default for global `FROM` arguments. It keeps the other checks enabled. Supply both reviewed references to the check and the build. Replace the illustrative source label with the canonical repository.
 
 ```bash
+set -euo pipefail
+
+if [[ ! ${BUILD_IMAGE:-} =~ @sha256:[a-f0-9]{64}$ ||
+      ! ${RUNTIME_IMAGE:-} =~ @sha256:[a-f0-9]{64}$ ]]; then
+  printf 'Both base images must be supplied with SHA-256 digests\n' >&2
+  exit 64
+fi
+
 revision="$(git rev-parse HEAD)"
 source_date_epoch="$(git show -s --format=%ct "$revision")"
 
-docker buildx build --check .
-docker buildx build \
-  --platform linux/amd64 \
-  --build-arg BUILD_IMAGE="$BUILD_IMAGE" \
-  --build-arg RUNTIME_IMAGE="$RUNTIME_IMAGE" \
-  --build-arg SOURCE_REVISION="$revision" \
-  --build-arg SOURCE_DATE_EPOCH="$source_date_epoch" \
+build_arguments=(
+  --platform linux/amd64
+  --build-arg "BUILD_IMAGE=$BUILD_IMAGE"
+  --build-arg "RUNTIME_IMAGE=$RUNTIME_IMAGE"
+  --build-arg "SOURCE_REVISION=$revision"
+  --build-arg "SOURCE_DATE_EPOCH=$source_date_epoch"
+)
+
+docker buildx build --check "${build_arguments[@]}" .
+mkdir -p dist
+docker buildx build "${build_arguments[@]}" \
   --provenance=mode=max \
   --sbom=true \
   --output type=oci,dest=dist/application.oci.tar \
   .
 ```
 
-Validate that both image arguments contain approved digest references before calling the builder. An empty global `ARG` can otherwise make failure messages confusing, and an unpinned value defeats the contract.
+The digest syntax check confirms the references are pinned. The release process still decides which repository and digest pairs are approved. The runtime stage reads the wheels through a temporary read-only bind mount. If a dependency must be built from source, build it in a separate controlled job and record the produced wheel's digest before using it in the runtime lock. A source archive's approved hash describes that archive's bytes. A locally built wheel is a separate artifact with its own hash.
 
 ## 18. Complete example: verify a reproducible runtime archive
 
@@ -639,5 +656,8 @@ A reproducible image still needs distribution names, immutable registry identity
 - [Docker build secrets](https://docs.docker.com/build/building/secrets/)
 - [Docker build cache invalidation](https://docs.docker.com/build/cache/invalidation/)
 - [Docker build checks](https://docs.docker.com/reference/build-checks/)
+- [Docker build check: Default arguments in `FROM`](https://docs.docker.com/reference/build-checks/invalid-default-arg-in-from/)
+- [pip: Download distributions for offline installation](https://pip.pypa.io/en/stable/cli/pip_download/)
+- [pip: Hash-checking mode and built wheel caches](https://pip.pypa.io/en/stable/topics/secure-installs/)
 - [Reproducible Builds: `SOURCE_DATE_EPOCH`](https://reproducible-builds.org/specs/source-date-epoch/)
 - [OCI Image Format Specification](https://github.com/opencontainers/image-spec)
