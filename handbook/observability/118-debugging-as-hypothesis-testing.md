@@ -251,6 +251,46 @@ Ask the counterfactual: **If this hypothesis were true, how likely is this measu
 
 Record missing evidence and telemetry limitations as findings. Observability gaps are often part of the corrective work.
 
+### Practice: reconcile missing trace evidence before ranking a cause
+
+The gateway observed four failed requests. A database span exists for one, and the others have no database span in the retrieved dataset. Predict which failures you can place before database execution and which ones still have uncertain paths.
+
+Run the Python 3 fixture. The gateway request IDs provide the failed-request population. Phase records come from a separate trace or structured-event query within the same interval.
+
+```python
+failed_requests = {"r1", "r2", "r3", "r4"}
+measured_phases = {
+    "r1": {"admitted", "database_span_started"},
+    "r2": {"admission_rejected"},
+    "r3": {"gateway_entered"},
+}
+
+
+def classify(phases):
+    if "database_span_started" in phases:
+        return "database observed"
+    if "admission_rejected" in phases:
+        return "rejected before database"
+    return "path uncertain"
+
+
+results = {
+    request_id: classify(measured_phases.get(request_id, set()))
+    for request_id in sorted(failed_requests)
+}
+assert list(results.values()) == [
+    "database observed",
+    "rejected before database",
+    "path uncertain",
+    "path uncertain",
+]
+print(results)
+```
+
+The observed database span establishes that `r1` reached the instrumented database call boundary. It does not locate the fault by itself. The named admission rejection and the known call graph place `r2` before that boundary. The partial trace for `r3` and the absent trace for `r4` leave those paths uncertain. Keep all four in the incident denominator. Sampling, propagation gaps, and loss can all account for absent phase evidence.
+
+For the next test, select a bounded cohort with an independent server-side admission outcome and record trace coverage. Compare a failed request with a successful request of the same operation, version, and load before changing the dependency. [Google SRE's troubleshooting chapter](https://sre.google/sre-book/effective-troubleshooting/) describes testing predictions with observed system state and controlled experiments. [Chapter 122](122-traces-profiles-and-causal-context.md) covers sampling and partial traces.
+
 ## 16. Update confidence without fake precision
 
 Confidence should change with evidence. A practical ledger can use ordinal levels:
