@@ -215,7 +215,9 @@ The follow-up exercises connect multiple observations into an operating decision
 
 The [Part VIII roadmap](https://github.com/superflyad/Developer-handbook/pull/158) links decisions to the relevant chapters and the evidence to collect. The exercises used synthetic data, local tools, and a disposable DynamoDB emulator. AWS service behavior, account-specific costs, and live cloud deployments were reviewed by reference within the listed scope.
 
-## Evidence for the second-edition release candidate
+## Delivery review after the content audit
+
+### Evidence for the second-edition release candidate
 
 The v2.0.0-rc.1 review checks how a reader finds a practice, relates it to the correct source revision, and follows its links in the web and downloadable editions. It also checks the information a reader can provide when reporting a publication problem.
 
@@ -228,7 +230,7 @@ The v2.0.0-rc.1 review checks how a reader finds a practice, relates it to the c
 
 The [first tagged-PDF build](https://github.com/superflyad/Developer-handbook/actions/runs/52946411808) published a 2,698-page preview. Inspection found the English language identifier, heading tags, tables, lists, and the sampled chapter and practice destinations. These checks cover the generated structure and link destinations. Screen reader interaction and other assistive technology combinations need separate observations.
 
-## Delivery review after the content audit
+### Delivery review criteria
 
 Once the source review is complete, evaluate the handbook as both a reading experience and a source for agent-assisted learning:
 
