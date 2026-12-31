@@ -37,6 +37,8 @@ Ethernet frame
 
 On reception, the stack validates and interprets the outer header, identifies the next protocol, and passes the contained data upward. This is **encapsulation** and **decapsulation**.
 
+The HTTP bytes in the diagram may be one part of a larger request. TCP can split an application's bytes across segments or combine bytes from several writes. The application frames its requests and responses above that stream.
+
 Names such as frame, packet, datagram, and segment are useful when they identify a layer, but real documentation is not perfectly consistent. State the protocol when ambiguity matters: Ethernet frame, IPv6 packet, UDP datagram, or TCP segment.
 
 Encapsulation adds overhead and size constraints. A tunnel can wrap an already-encapsulated packet in more headers, reducing the payload that fits within the outer link's maximum transmission unit (MTU). A failure caused by packet size may therefore appear only on one tunneled path.
@@ -152,7 +154,7 @@ Protocol layering is **abstraction through encapsulation**. Each layer exposes a
 
 ## From the Field
 
-A client reaches a load balancer and completes TLS, but receives an HTTP `503`. The evidence already proves interface, routing, transport, and client-side certificate validation through the load balancer. The next useful boundary is the load balancer's target health and application path, not a general claim that “the network is down.”
+A client establishes TCP to a load balancer, verifies its TLS peer under the configured policy, and receives HTTP `503`. The connection and verified handshake describe the path to that peer. The HTTP response also shows that an HTTP component handled the exchange. To determine whether the load balancer or an upstream application produced the response, check the load balancer's request logs and target health for that attempt.
 
 ## Engineering Review
 
@@ -186,7 +188,41 @@ It stops teams from repeating broad connectivity tests after evidence already lo
 
 ## Practical Observation
 
-Choose one non-sensitive connection to a public documentation site. Without capturing payloads, record the local interface, selected route, local and remote socket endpoints, transport protocol, and application result. Draw the encapsulation and hop ownership you can prove, marking unknowns rather than guessing.
+Use Python 3 to test transport and application outcome separately. The example starts a one-request HTTP server on the local IPv4 loopback address and uses an ephemeral port assigned by the operating system.
+
+```python
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+
+
+class MaintenanceHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(503)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        pass
+
+
+with HTTPServer(("127.0.0.1", 0), MaintenanceHandler) as server:
+    server.timeout = 5
+    worker = Thread(target=server.handle_request)
+    worker.start()
+    client = HTTPConnection(*server.server_address, timeout=5)
+    try:
+        client.connect()
+        print("TCP connected:", client.sock.getsockname(), "to", client.sock.getpeername())
+        client.request("GET", "/health")
+        with client.getresponse() as response:
+            print("HTTP response:", response.status, response.reason)
+    finally:
+        client.close()
+        worker.join()
+```
+
+Both socket addresses are `127.0.0.1`, and the client and server have distinct ports. The TCP connection succeeds and the HTTP responder returns `503 Service Unavailable`. For this experiment the path stays inside the host, so the trace includes a transport connection and an application exchange on loopback. A remote case also needs evidence about the selected egress interface and any intermediary that can produce a response.
 
 ## Looking Ahead
 
@@ -196,4 +232,6 @@ Chapter 51 examines the first delivery boundary in detail: links, frames, Ethern
 
 - [RFC 1122: Requirements for Internet Hosts: Communication Layers](https://www.rfc-editor.org/rfc/rfc1122)
 - [RFC 8200: Internet Protocol, Version 6](https://www.rfc-editor.org/rfc/rfc8200)
+- [RFC 9293: Transmission Control Protocol](https://www.rfc-editor.org/rfc/rfc9293)
+- [RFC 9110: HTTP `503 Service Unavailable`](https://www.rfc-editor.org/rfc/rfc9110.html#name-503-service-unavailable)
 - [Linux `packet(7)`](https://man7.org/linux/man-pages/man7/packet.7.html)
