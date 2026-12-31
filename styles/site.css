@@ -10,7 +10,8 @@
   --home-ink: #17242a;
   --home-muted: #526269;
   --home-rule: #bfc8c6;
-  --home-accent: #bc4f32;
+  --home-accent: #a84229;
+  --home-accent-ink: #fffaf0;
   --home-accent-light: #f4e3d6;
   --home-map: #122830;
 }
@@ -28,6 +29,7 @@
   --home-muted: #b1c2c4;
   --home-rule: #40535b;
   --home-accent: #ef9067;
+  --home-accent-ink: #101d25;
   --home-accent-light: #26383c;
   --home-map: #09151b;
 }
@@ -105,7 +107,7 @@ body:has(.home-hero) .md-content__button { display: none; }
 }
 .md-typeset .home-actions a.home-button--primary {
   padding-inline: 1rem; border: 2px solid var(--home-accent);
-  background: var(--home-accent); color: #fffaf0;
+  background: var(--home-accent); color: var(--home-accent-ink);
 }
 .md-typeset .home-actions a.home-button:hover,
 .md-typeset .home-actions a.home-button:focus-visible { outline: 2px solid var(--home-accent); outline-offset: 3px; }
