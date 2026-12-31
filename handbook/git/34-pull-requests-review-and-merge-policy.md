@@ -58,9 +58,9 @@ The repository's [architecture](../../ARCHITECTURE.md) describes its normal path
 Discuss → Approve → Branch → Commit → Draft PR → Review → Squash merge
 ```
 
-Its convention is a focused `agent/<description>` branch, concise `docs: ...` commits, a draft PR by default, and squash merge unless separate commits add clear value. Its [documentation workflow](../../.github/workflows/docs.yml) runs Markdown lint and `scripts/check_docs.py` for PRs and pushes to `main`. The GitHub configuration visible in the repository does not by itself prove that branch protection or required checks are enabled on the host; verify those settings in the hosting UI if they affect a decision.
+Use the branch and commit conventions in the architecture guide. The [documentation workflow](../../.github/workflows/docs.yml) validates the Markdown and builds both the searchable website and the downloads for PRs and pushes to `main`. On GitHub, the `pull_request` event lets the default checkout test a temporary merge of the PR head and base. The squash commit that lands on `main` has its own ID, and the push starts a new run for that commit.
 
-That workflow is a repository convention, not a property of Git. This chapter's examples do not create a hosted PR or push to `origin/main`. Publication requires the actual review and authorization appropriate to the repository.
+The hosted `main` rules require a squash merge, resolved review conversations, an up-to-date branch, and passing Markdown, website, and publication checks. Check the active rules when you work on the repository because administrators can change them independently of the workflow files.
 
 ## 6. A review-ready handoff
 
@@ -128,7 +128,17 @@ Coherent review units find issues before integration and make later investigatio
 
 ## Practical Observation
 
-Choose a public repository PR or a disposable local branch. Compare its topic to its base with `git diff base...topic`, then sketch the graph each merge policy would produce. Identify what a reviewer can infer from the diff and what requires a test or design explanation. Do not alter a live hosted repository for this exercise.
+Use an authenticated GitHub CLI to inspect [the handbook's filesystem lab PR](https://github.com/superflyad/Developer-handbook/pull/49) and the active rules. These queries only read repository data.
+
+```bash
+gh ruleset check main -R superflyad/Developer-handbook
+gh pr view 49 -R superflyad/Developer-handbook --json baseRefName,headRefOid,mergeCommit,url
+gh pr checks 49 -R superflyad/Developer-handbook --required
+```
+
+The PR's `headRefOid` and `mergeCommit.oid` differ. The first identifies the last topic-branch tip and the second identifies the squash commit on `main`. Follow a check link to identify the workflow that validated the PR, then find the run for the squash commit in the repository's Actions history. Identify which run was connected to the proposed change and which was connected to the published branch state.
+
+While the PR's website preview is available, inspect the `source_revision` in its `site-build.json`. It identifies the temporary merge commit actually checked out by the PR job. Keep that revision with the check result when you need to compare what CI built with what eventually landed.
 
 ## Looking Ahead
 
@@ -139,3 +149,5 @@ Review often overlaps with another task. Chapter 35 shows how to keep parallel w
 - [GitHub: Pull request merges](https://docs.github.com/en/pull-requests/reference/pull-request-merges)
 - [GitHub: About pull request reviews](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/reviewing-changes-in-pull-requests/about-pull-request-reviews)
 - [GitHub: About protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
+- [GitHub Actions: How the merge branch affects your workflow](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#how-the-merge-branch-affects-your-workflow)
+- [GitHub CLI: Inspect active rules](https://cli.github.com/manual/gh_ruleset_check)
