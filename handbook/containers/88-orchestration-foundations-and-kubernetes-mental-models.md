@@ -616,6 +616,115 @@ The Service analogue returns only ready Pod UIDs. The scheduler analogue refuses
 
 The simulation omits API conflicts, asynchronous watches, admission, kubelet restart behavior, image pulls, taints, volumes, real resource dimensions, partitions, graceful termination, and controller-manager leadership. Use it to understand feedback loops, not to predict a cluster implementation.
 
+### Practice: observe a running Pod before and after readiness
+
+Use an approved disposable Linux kind cluster, its dedicated kubeconfig, and Bash. Set `HANDBOOK_KUBECONFIG` to that kubeconfig, `HANDBOOK_KIND_CONTEXT` to the cluster's context, and `HANDBOOK_LAB_IMAGE` to an approved digest-pinned image with BusyBox `sh`, `httpd`, `sleep`, and `wget`. The lab creates a generated namespace with a one-Pod Service and a separate client. Predict what the client and EndpointSlice will show before the server is ready. [kind quick start](https://kind.sigs.k8s.io/docs/user/quick-start/) · [Kubernetes probes](https://kubernetes.io/docs/concepts/workloads/pods/probes/) · [EndpointSlice conditions](https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/#conditions).
+
+```bash
+#!/usr/bin/env bash
+set -Eeuo pipefail
+: "${HANDBOOK_KUBECONFIG:?set the disposable cluster kubeconfig}"
+: "${HANDBOOK_KIND_CONTEXT:?set the disposable kind context}"
+: "${HANDBOOK_LAB_IMAGE:?set a digest-pinned BusyBox image}"
+[[ $HANDBOOK_KIND_CONTEXT == kind-* ]]
+[[ $HANDBOOK_LAB_IMAGE =~ ^[^[:space:]]+@sha256:[0-9a-f]{64}$ ]]
+
+kube() {
+  kubectl --kubeconfig "$HANDBOOK_KUBECONFIG" --context "$HANDBOOK_KIND_CONTEXT" "$@"
+}
+
+namespace=$(kube create -f - -o jsonpath='{.metadata.name}' <<'YAML'
+apiVersion: v1
+kind: Namespace
+metadata:
+  generateName: handbook-readiness-
+YAML
+)
+[[ $namespace == handbook-readiness-* ]]
+printf 'namespace=%s\n' "$namespace"
+trap 'kube delete namespace "$namespace" --timeout=45s >/dev/null' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+kube -n "$namespace" create -f - <<YAML
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web
+  labels: {app: handbook-web}
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: web
+      image: $HANDBOOK_LAB_IMAGE
+      command: ["sh", "-ec", "printf 'slice-ready\\\\n' > /tmp/index.html; exec httpd -f -p 8080 -h /tmp"]
+      readinessProbe:
+        exec:
+          command: ["sh", "-c", "test -f /tmp/ready"]
+        periodSeconds: 1
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: client
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: client
+      image: $HANDBOOK_LAB_IMAGE
+      command: ["sleep", "180"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  selector: {app: handbook-web}
+  ports:
+    - port: 8080
+YAML
+
+kube -n "$namespace" wait --for=jsonpath='{.status.phase}'=Running pod/web --timeout=60s
+kube -n "$namespace" wait --for=condition=Ready pod/client --timeout=60s
+
+wait_endpoint() {
+  local expected=$1 observed
+  for attempt in {1..30}; do
+    observed=$(kube -n "$namespace" get endpointslices -l kubernetes.io/service-name=web \
+      -o jsonpath='{.items[*].endpoints[*].conditions.ready}')
+    if [[ $observed == "$expected" ]]; then
+      printf 'endpoint-ready=%s\n' "$observed"
+      return
+    fi
+    sleep 0.25
+  done
+  printf 'endpoint readiness did not become %s\n' "$expected" >&2
+  return 1
+}
+
+wait_endpoint false
+if kube -n "$namespace" exec client -- wget -q -T 2 -O - http://web:8080/; then
+  printf 'the unready endpoint answered the Service\n' >&2
+  exit 1
+fi
+printf 'http-before-ready=unavailable\n'
+
+kube -n "$namespace" exec web -- touch /tmp/ready
+kube -n "$namespace" wait --for=condition=Ready pod/web --timeout=30s
+wait_endpoint true
+response=$(kube -n "$namespace" exec client -- sh -ec '
+  for attempt in 1 2 3 4 5; do
+    if wget -q -T 2 -O - http://web:8080/; then exit 0; fi
+    sleep 1
+  done
+  exit 1
+')
+test "$response" = slice-ready
+printf 'http-after-ready=%s\n' "$response"
+```
+
+The server Pod runs before the readiness marker exists. The first EndpointSlice observation and client request show whether the Service has a ready endpoint. After the marker is created, repeat both observations. This checks a single Service and Pod on kind. Production readiness needs application-specific signals and separate failure tests.
+
 ## 31. Create an orchestration responsibility map
 
 Before writing manifests, fill in:
