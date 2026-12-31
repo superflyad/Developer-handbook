@@ -8,6 +8,8 @@ Published material is organized into Parts and Chapters. The sequence is directi
 
 Use Part I to predict what happens when you enter a command. A local Bash or Zsh session is enough for the observations. Git Bash or a Linux shell in WSL works for the examples that call for a Unix-style shell. Follow each exercise's platform notes.
 
+[Start with the PowerShell exercises](#start-in-powershell-on-windows) if your daily shell is PowerShell on Windows.
+
 - If the command fails before doing its work, use [programs and processes](handbook/foundations/04-programs-processes-and-the-kernel.md) and [the shell](handbook/foundations/05-the-shell.md) to determine whether it was resolved and started.
 - If the command runs with unexpected inputs, trace [files and names](handbook/foundations/03-the-unix-filesystem.md), [environment variables](handbook/foundations/10-environment-variables.md), and [standard streams](handbook/foundations/08-standard-input-standard-output-and-standard-error.md).
 - If the output looks plausible but you need to trust it, use [pipes](handbook/foundations/09-pipes-composing-small-tools.md) to check which stage produced it and which statuses the shell reported.
@@ -25,6 +27,17 @@ Before moving to Part II, take a command you already use and describe which prog
 9. Pipes: Composing Small Tools
 10. Environment Variables
 11. The Unix Way: Composability in Practice
+
+### Start in PowerShell on Windows
+
+Use PowerShell 7.4 or later and Python 3.11 or later for this sequence. Keep the exercises in disposable directories and run the PowerShell block when a chapter shows two shell versions.
+
+1. [Observe the launching process](handbook/foundations/04-programs-processes-and-the-kernel.md#practice-identify-the-launching-process-from-its-child). Save the child and parent identifiers reported by the Python fixture.
+2. [Resolve a command name](handbook/foundations/05-the-shell.md#practice-identify-which-implementation-a-name-resolves-to). Identify which call runs the function and which call starts an executable.
+3. [Measure terminal attachment](handbook/foundations/06-terminal-emulators-the-window-into-unix.md#practice-measure-terminal-attachment-before-comparing-output). Compare the three inherited streams with the streams in the captured run.
+4. [Check native output bytes](handbook/foundations/08-standard-input-standard-output-and-standard-error.md#practice-preserve-native-output-bytes-through-redirection). Follow the bytes through direct redirection, then through the cmdlet in the second trial.
+
+Use [the argument-vector practice in Part II](handbook/terminal/18-quoting-expansion-and-redirection-in-practice.md#practice-verify-an-argument-vector-in-each-shell) when you can explain which executable ran, which streams it used, and where its output went. Predict which values will reach Python before running the PowerShell block.
 
 ## Part II: Mastering the Unix Environment
 
