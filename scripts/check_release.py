@@ -11,7 +11,15 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
-from build_book import OUTPUT_STEM, ROOT, git_value, sha256, verify_artifact
+from build_book import (
+    OUTPUT_STEM,
+    ROOT,
+    anchor_for,
+    canonical_sources,
+    git_value,
+    sha256,
+    verify_artifact,
+)
 
 
 FORMATS = ("md", "html", "epub", "docx", "pdf")
@@ -70,9 +78,12 @@ def check_release(tag: str, directory: Path) -> None:
         verify_artifact(asset, extension)
 
     sources = manifest["sources"]
-    source_paths = {entry["path"] for entry in sources}
-    if not sources or len(source_paths) != len(sources):
-        raise ValueError("Manifest source list is empty or contains duplicate paths")
+    expected_sources = [
+        (source.relative_to(ROOT).as_posix(), anchor_for(source))
+        for source in canonical_sources(git_value("show", f"{revision}:SUMMARY.md"))
+    ]
+    if [(entry["path"], entry["anchor"]) for entry in sources] != expected_sources:
+        raise ValueError("Manifest sources differ from the tagged publication order or anchors")
     for entry in sources:
         source_path = entry["path"]
         content = subprocess.check_output(
