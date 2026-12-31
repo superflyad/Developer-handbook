@@ -150,16 +150,17 @@ class AssignmentHandler(BaseHTTPRequestHandler):
         if not 1 <= length <= 64:
             self.reply(400)
             return
+        # Consume the bounded body before returning a precondition failure.
+        assignment = self.rfile.read(length)
+        if len(assignment) != length:
+            self.reply(400)
+            return
         expected = self.headers.get("If-Match")
         if expected is None:
             self.reply(428, b"Read the assignment and submit its strong ETag in If-Match.")
             return
         if expected != self.server.tag:
             self.reply(412)
-            return
-        assignment = self.rfile.read(length)
-        if len(assignment) != length:
-            self.reply(400)
             return
         self.server.assignment = assignment
         self.server.revision += 1
