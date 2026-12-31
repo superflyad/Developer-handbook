@@ -125,7 +125,7 @@ Keep inbox retention aligned with replay. Partition and archive it deliberately;
 
 An event adds one completed assignment to a board projection. The first delivery arrives before the projection row exists. A later delivery should be able to apply the change, and another copy should leave the count where it is. Predict what the inbox should contain after each attempt.
 
-Run this Python 3.12 or later fixture. The receipt and projection live in the same SQLite transaction. The event identity is stable across the three delivery attempts.
+Run this fixture with Python 3.12 or later and SQLite 3.24.0 or later. The receipt and projection live in the same transaction of an in-memory database. The event identity is stable across the three delivery attempts.
 
 ```python
 from contextlib import closing
@@ -175,7 +175,7 @@ with closing(sqlite3.connect(":memory:", autocommit=False)) as db:
     assert consume(db, "assignment-42", "green-board") == "already_processed"
     assert db.execute("SELECT count(*) FROM inbox").fetchone() == (1,)
     assert db.execute("SELECT completed FROM boards").fetchone() == (1,)
-    print("One durable receipt and one applied increment.")
+    print("One committed receipt and one applied increment.")
 ```
 
 If the first attempt committed only the receipt, redelivery would skip an effect that never occurred. Keeping both changes in the same transaction lets the failed attempt roll back and the next attempt apply the effect. A consumer can acknowledge after the local transaction has succeeded. If it loses the broker acknowledgment, another delivery finds the committed receipt. Retain inbox identities for the supported replay horizon and document what happens after that interval.
