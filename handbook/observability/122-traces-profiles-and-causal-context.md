@@ -122,6 +122,65 @@ Use links when one operation has several causes, such as a batch consumer, or wh
 
 Retries should be visible as attempts without changing the semantic operation identity.
 
+### Practice: preserve both causes of a batch consumer
+
+Two producers send messages from separate traces. A worker processes them together and records one batch span. Predict which spans share a trace and which span identifiers the worker can use to find both producers.
+
+In a disposable Python environment, install `opentelemetry-sdk==1.46.2` with `python -m pip install opentelemetry-sdk==1.46.2`. The fixture passes two [W3C Trace Context](https://www.w3.org/TR/trace-context/) carriers through in-memory dictionaries and inspects finished spans without a broker, collector, or tracing backend.
+
+```python
+from opentelemetry.context import Context
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.sdk.trace.sampling import ALWAYS_ON
+from opentelemetry.trace import Link, SpanKind, get_current_span
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+provider = TracerProvider(sampler=ALWAYS_ON, shutdown_on_exit=False)
+exporter = InMemorySpanExporter()
+provider.add_span_processor(SimpleSpanProcessor(exporter))
+tracer = provider.get_tracer("handbook.batch")
+propagator = TraceContextTextMapPropagator()
+
+try:
+    messages = []
+    for name in ("create message a", "create message b"):
+        carrier = {}
+        with tracer.start_as_current_span(name, context=Context(), kind=SpanKind.PRODUCER):
+            propagator.inject(carrier)
+        messages.append(carrier)
+
+    message_contexts = [
+        get_current_span(propagator.extract(carrier)).get_span_context()
+        for carrier in messages
+    ]
+    assert all(context.is_valid and context.is_remote for context in message_contexts)
+    links = [Link(context) for context in message_contexts]
+    with tracer.start_as_current_span(
+        "process batch", context=Context(), links=links, kind=SpanKind.CONSUMER
+    ):
+        with tracer.start_as_current_span("write projection") as update:
+            update.set_attribute("example.items", len(messages))
+
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    batch = spans["process batch"]
+    projection = spans["write projection"]
+    assert batch.parent is None
+    assert projection.parent.span_id == batch.context.span_id
+    assert projection.context.trace_id == batch.context.trace_id
+    producers = [spans[name] for name in ("create message a", "create message b")]
+    expected = {(item.context.trace_id, item.context.span_id) for item in producers}
+    actual = {(link.context.trace_id, link.context.span_id) for link in batch.links}
+    assert len({batch.context.trace_id, *(item.context.trace_id for item in producers)}) == 3
+    assert actual == expected and len(batch.links) == 2
+    print("The batch links both producers; its child stays in the batch trace.")
+finally:
+    provider.shutdown()
+```
+
+The normal parent edge keeps projection timing with the batch. The two links point to causal evidence in separate traces. OpenTelemetry's [messaging span conventions](https://opentelemetry.io/docs/specs/semconv/messaging/messaging-spans/#consumer-spans) use message-creation links for batch consumers. A service may also have an ambient parent for processing, such as a request that delivered the batch. The explicit empty context in this lab makes the batch a separate root. Confirm that the backend exposes links and that sampling retains the producer evidence needed for your investigation. A link can still be present when its target span is missing from storage.
+
 ## 8. Interpret timestamps as imperfect measurements
 
 Span duration measured by one process can use a monotonic clock and be reliable. Comparing start and end wall times across machines is vulnerable to skew, drift, resolution, and clock adjustment. A waterfall can appear to show a child beginning before its parent or network time becoming negative.
