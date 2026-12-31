@@ -82,10 +82,10 @@ Single quotes are a strong default for static patterns. If shell data must becom
 
 ```bash
 needle='a[b]'
-grep -F -- "$needle" data.txt
+grep -F -e "$needle" -- data.txt
 ```
 
-Interpolating untrusted text into a regex changes the pattern program. Preserving it as one shell argument is necessary but does not make it literal.
+`-e` identifies the pattern even when its value starts with `-`. Quoting preserves the value as a single shell argument and `-F` gives pattern characters their literal meaning. `grep` still treats a newline inside the value as a separator between patterns. If the application accepts exactly one search term, reject embedded newlines at its input boundary. See [GNU grep matching control](https://www.gnu.org/software/grep/manual/html_node/Matching-Control.html).
 
 ## 6. Globs and regex solve different matching problems
 
@@ -111,10 +111,10 @@ grep -R 'TODO' .
 Prefer a constrained root and exclusions appropriate to the implementation:
 
 ```bash
-grep -R --exclude-dir=.git --include='*.md' 'TODO' handbook
+grep -r --exclude-dir=.git --include='*.md' 'TODO' handbook
 ```
 
-GNU `grep -r` and `-R` differ in symbolic-link handling. Other implementations vary. Search roots, link traversal, devices, generated files, dependencies, and binary inputs are part of the correctness boundary.
+In GNU `grep`, `-r` follows symbolic links named on the command line and skips links found during traversal. `-R` follows links encountered inside the tree too. Use the narrower traversal when investigating a project, and pass a more specific root when only one part of the project matters. Check the local manual for recursive options on other implementations. See [GNU grep file and directory selection](https://www.gnu.org/software/grep/manual/html_node/File-and-Directory-Selection.html).
 
 ## 8. Output format serves a consumer
 
@@ -134,35 +134,33 @@ Choose output for people or machines intentionally. Decorative color should gene
 
 ## 9. Exit status distinguishes match, no match, and error
 
-For common `grep` implementations:
+POSIX defines three outcomes for `grep`.
 
 ```text
-0  at least one line selected
-1  no line selected
-2  error
+0   at least one line selected
+1   no line selected
+>1  error
 ```
 
-This makes quiet search useful in conditions:
+GNU `grep` uses 2 for errors. In quiet mode, a selected line can yield status 0 even if an error was reported for another input. Use ordinary search and redirect its selected output when a check must detect input errors across all files. See [POSIX grep](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/grep.html) and [GNU grep exit status](https://www.gnu.org/software/grep/manual/html_node/Exit-Status.html).
 
 ```bash
-if grep -qF 'enabled=true' settings.conf; then
+if grep -Fx -e 'enabled=true' -- settings.conf >/dev/null; then
   printf '%s\n' 'feature enabled'
 else
   status=$?
-  printf 'search status=%s\n' "$status" >&2
+  case $status in
+    1) printf '%s\n' 'enable flag absent' ;;
+    *) exit "$status" ;;
+  esac
 fi
 ```
 
-A production script should distinguish status 1 from an operational error. Also check implementation notes: quiet mode may return success after a match even if another input later produces an error.
+`-x` requires the entire line to match, so a commented example containing `enabled=true` is ignored. The error branch preserves the failure status and leaves diagnostics on standard error.
 
 ## 10. Empty patterns and empty input need policy
 
-An empty fixed string or regex can match every line:
-
-```bash
-needle=''
-grep -F -- "$needle" data.txt
-```
+An empty pattern selects every input line, including blank lines. An empty pattern file supplied with GNU `grep -f` contains zero patterns and selects no lines. See [GNU grep matching control](https://www.gnu.org/software/grep/manual/html_node/Matching-Control.html).
 
 If an empty search term is invalid for an application, validate it before invoking the tool:
 
@@ -333,21 +331,38 @@ Well-scoped searches replace manual browsing while preventing noisy results and 
 
 ## Practical Observation
 
-In a disposable directory:
+In Bash on Linux or macOS, predict which records each pattern selects and what status each of the last two searches returns. Use a fresh directory so the missing-file case is reproducible.
 
 ```bash
-printf '%s\n' \
-  'cost=5.00' \
-  'cost=5000' \
-  'status=ready' > records.txt
+(
+  set -eu
+  practice=$(mktemp -d)
+  printf 'practice=%s\n' "$practice"
+  cd -- "$practice"
 
-grep 'cost=5.00' records.txt
-printf 'regex status=%s\n' "$?"
-grep -F 'cost=5.00' records.txt
-printf 'fixed status=%s\n' "$?"
+  printf '%s\n' 'cost=5.00' 'cost=5000' 'status=ready' > records.txt
+
+  grep -n 'cost=5.00' records.txt
+  grep -nFx -e 'cost=5.00' -- records.txt
+
+  grep -Fx -e 'status=failed' -- records.txt || printf 'no match: %s\n' "$?"
+  grep -Fx -e 'status=ready' -- records.txt absent.txt ||
+    printf 'input error: %s\n' "$?"
+
+  rm -- records.txt
+  cd ..
+  rmdir -- "$practice"
+)
 ```
 
-Explain why the unescaped regex can select text beyond the intended literal value and why shell quoting alone does not change regex semantics.
+The regular expression selects both cost lines because `.` matches the literal period or a digit. The exact fixed-string search selects only line 1. A search for `status=failed` returns 1. The last search prints the matching line from `records.txt` and reports a missing input on standard error. Its exit status is 2 with GNU `grep` and greater than 1 under the POSIX contract.
+
+## References
+
+- [POSIX grep](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/grep.html)
+- [GNU grep matching control](https://www.gnu.org/software/grep/manual/html_node/Matching-Control.html)
+- [GNU grep file and directory selection](https://www.gnu.org/software/grep/manual/html_node/File-and-Directory-Selection.html)
+- [GNU grep exit status](https://www.gnu.org/software/grep/manual/html_node/Exit-Status.html)
 
 ## Looking Ahead
 
