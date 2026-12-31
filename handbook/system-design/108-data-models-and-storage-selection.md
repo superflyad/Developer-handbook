@@ -753,6 +753,62 @@ Choose one field visible in your product and enumerate every place it exists: au
 
 Chapters 106–108 turn an ambiguous request into a measurable system model, stable behavioral contracts, and an owned data model. Part IX can now reason about scale and coordination without inventing requirements or treating storage as a product checklist.
 
+### Practice: verify the database after a migration aborts
+
+A release adds a nonnegative constraint to retry limits and converts old null values to the default. The existing dataset includes zero and one invalid historical row. Test what remains after a failed migration before deciding that a retry is safe.
+
+```python
+import sqlite3
+from contextlib import closing
+
+
+def migrate(database):
+    with database:
+        database.execute("BEGIN")
+        database.execute(
+            """CREATE TABLE jobs_next (
+                id TEXT PRIMARY KEY,
+                retry_limit INTEGER NOT NULL CHECK (retry_limit >= 0)
+            )"""
+        )
+        database.execute(
+            """INSERT INTO jobs_next
+               SELECT id, COALESCE(retry_limit, 3) FROM jobs"""
+        )
+
+
+with closing(sqlite3.connect(":memory:")) as database:
+    database.execute("CREATE TABLE jobs (id TEXT PRIMARY KEY, retry_limit INTEGER)")
+    database.executemany(
+        "INSERT INTO jobs VALUES (?, ?)",
+        [("default", None), ("disabled", 0), ("invalid", -1)],
+    )
+    database.commit()
+    before = database.execute("SELECT * FROM jobs ORDER BY id").fetchall()
+
+    try:
+        migrate(database)
+    except sqlite3.IntegrityError:
+        missing = database.execute(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'jobs_next'"
+        ).fetchall()
+        assert not missing
+        assert database.execute("SELECT * FROM jobs ORDER BY id").fetchall() == before
+        print("failed migration kept the old rows and removed the replacement table")
+    else:
+        raise AssertionError("expected the known invalid fixture to fail")
+
+    database.execute("UPDATE jobs SET retry_limit = 1 WHERE id = 'invalid'")
+    database.commit()
+    migrate(database)
+    assert database.execute("SELECT * FROM jobs_next ORDER BY id").fetchall() == [
+        ("default", 3), ("disabled", 0), ("invalid", 1),
+    ]
+    print("verified converted defaults and preserved zero")
+```
+
+The explicit transaction in this fixture groups table creation and the copy. [SQLite documents its transactions](https://sqlite.org/lang_transaction.html), and [Python documents how the connection context manager handles transaction completion](https://docs.python.org/3.14/library/sqlite3.html#how-to-use-the-connection-context-manager). The repair value belongs to this known fixture. For a real invalid row, document who chooses the correction, which readers remain on the old table, and what observations allow promotion of the replacement.
+
 ## Looking Ahead
 
 Chapter 109 derives capacity and partitioning decisions from workload estimates, queueing relationships, bottleneck evidence, hotspot behavior, replication purpose, autoscaling delay, and rebalancing cost.
