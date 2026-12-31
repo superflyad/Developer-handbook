@@ -85,6 +85,19 @@ The audit is complete only when every chapter has a recorded review scope, evide
 
 The [Git roadmap](https://github.com/superflyad/Developer-handbook/pull/71) and [operating-systems roadmap](https://github.com/superflyad/Developer-handbook/pull/85) were rebuilt as website pages and their exercise links checked against the generated chapters.
 
+## Evidence for the second-edition release candidate
+
+The v2.0.0-rc.1 review checks how a reader finds a practice, relates it to the correct source revision, and follows its links in the web and downloadable editions. It also checks the information a reader can provide when reporting a publication problem.
+
+| Scope | Reviewed changes | Evidence and limits |
+| --- | --- | --- |
+| Find a practice and carry it into work | [ask for a checkable counterexample](https://github.com/superflyad/Developer-handbook/pull/327), [open the cross-shell route from the repository](https://github.com/superflyad/Developer-handbook/pull/333), [find one practice per part](https://github.com/superflyad/Developer-handbook/pull/335), and [start in PowerShell](https://github.com/superflyad/Developer-handbook/pull/337). | Followed all ten roadmap practice links and the five PowerShell route links to their rendered section targets. The PowerShell route uses the disposable Windows fixtures from the previous checkpoint. |
+| Review evidence and report a problem | [assistant smoke questions](https://github.com/superflyad/Developer-handbook/pull/329), [edition-specific problem reports](https://github.com/superflyad/Developer-handbook/pull/332), and [run the published argument exercise in CI](https://github.com/superflyad/Developer-handbook/pull/339). | Checked expected answers against their chapter passages. Ran the argument fixture directly from the manuscript and observed the four expected values. The public questions support review of individual answers. |
+| Find the source of a result | [cite a downloaded book's revision](https://github.com/superflyad/Developer-handbook/pull/334), [pin the machine-readable chapter index](https://github.com/superflyad/Developer-handbook/pull/338), and [open the web build record](https://github.com/superflyad/Developer-handbook/pull/341). | Matched all 146 index links to the site's Git revision and verified the fallback for an export without Git metadata. Checked the build-record destination from the home page and a nested chapter. |
+| Follow links and read document structure | [expose the system map as a list](https://github.com/superflyad/Developer-handbook/pull/328), [check EPUB and DOCX links](https://github.com/superflyad/Developer-handbook/pull/330), [reject missing web anchors](https://github.com/superflyad/Developer-handbook/pull/331), [export tagged PDF structure](https://github.com/superflyad/Developer-handbook/pull/336), and [make inline print links visible](https://github.com/superflyad/Developer-handbook/pull/340). | Injected one broken link into each of the three relevant preview inputs and verified that the corresponding check rejected it. Inspected the system map list, the tagged PDF heading, list and table structures, and the print styles for contents and inline links. |
+
+The [first tagged-PDF build](https://github.com/superflyad/Developer-handbook/actions/runs/52946411808) published a 2,698-page preview. Inspection found the English language identifier, heading tags, tables, lists, and the sampled chapter and practice destinations. These checks cover the generated structure and link destinations. Screen reader interaction and other assistive technology combinations need separate observations.
+
 ## Delivery review after the content audit
 
 Once the source review is complete, evaluate the handbook as both a reading experience and a source for agent-assisted learning:
