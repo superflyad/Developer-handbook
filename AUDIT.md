@@ -17,18 +17,20 @@ For each chapter:
 
 Start the second edition from handbook revision `74a4079`. Plan for roughly 300 substantive handbook commits across the intermediate releases, with an initial minimum of 50. Count the merged changes in the final tag's ancestry. A qualifying change gives a reader a better explanation, a verified example, a new workflow, or a more usable publication surface. Incidental dependency updates and release bookkeeping stay outside the count.
 
-| Target | Reader-facing scope | Planned changes |
+| Target | Reader-facing scope | Approximate changes |
 | --- | --- | ---: |
-| v1.1.0 | Unix foundations, terminal practice, and safer filesystem operations | 45 |
-| v1.2.0 | Git workflows and operating-system investigations | 50 |
-| v1.3.0 | Network diagnostics and reliable automation | 50 |
+| v1.1.0 | Unix foundations, terminal practice, and safer filesystem operations | 31 |
+| v1.2.0 | Git workflows and operating-system investigations | 29 |
+| v1.3.0 | Network diagnostics and reliable automation | 29 |
 | v1.4.0 | Container delivery and AWS operations | 50 |
 | v1.5.0 | System design and production observability | 50 |
 | v1.6.0 | Learning paths, cross-chapter exercises, and the Engineering Patterns appendix | 35 |
+| v1.7.0 | Day-to-day software delivery from an unfamiliar repository through tests, review, migration, rollout, and handoff | 31 |
+| v1.8.0 | Cross-platform practice and review coverage, with emphasis on the early fundamentals and transfer across tools | 25 |
 | v2.0.0-rc.1 | Integrated second edition for review across web and downloadable formats | 15 |
 | v2.0.0 | Final corrections, publication verification, and updated citation metadata | 5 |
 
-The counts guide planning. Assign commits once the work has a distinct reader-facing outcome.
+The estimates reflect the size of the early release queues and the work needed to reach roughly 300 qualifying changes. Assign a commit when it has a distinct reader-facing outcome. Recount the qualifying changes from the final Git history.
 
 ### How readers will use the second edition
 
