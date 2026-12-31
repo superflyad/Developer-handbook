@@ -58,6 +58,16 @@ Use the [network troubleshooting workflow](handbook/networking/63-a-complete-net
 
 Use [Deciding What to Automate](handbook/automation/64-deciding-what-to-automate.md) to identify the inputs, outputs, and people who own the decision. Use [Idempotency, State, Retries, and Recovery](handbook/automation/74-idempotency-state-retries-and-recovery.md) to design for a rerun after interruption. Test a successful run, a repeated run, and a failure after one step has changed state.
 
+### Follow a change from commit to deployment
+
+Use this route when a change passed locally and the next question is whether the shared environment received the tested result.
+
+1. [Identify the reviewed snapshot](handbook/git/36-a-complete-git-change-lifecycle.md). Save the revision and the focused check that covers the behavior.
+2. [Read the build and release record](handbook/automation/77-a-complete-ci-cd-automation-lifecycle.md). Find the artifact identity and the check that tested that artifact. Record the target environment and any approval that applies to it.
+3. [Inspect the deployed workload](handbook/containers/89-a-complete-container-delivery-workflow.md). Match the expected artifact to what is running, then verify the user-visible behavior. Record the expected rollback target before interpreting a partial rollout.
+
+If any identities disagree, stop at the first mismatch. Record the expected value, observed value, where you found each one, and the team that owns the transition. That gives a reviewer a specific place to start.
+
 ### Evaluate a service design
 
 Start with [requirements and the system model](handbook/system-design/106-from-requirements-to-a-system-model.md). Use [the complete design review](handbook/system-design/117-a-complete-system-design-review.md) to check the proposed interfaces, data ownership, failure behavior, and operating responsibilities. Leave the review with a decision and the evidence that would lead you to revisit it.
