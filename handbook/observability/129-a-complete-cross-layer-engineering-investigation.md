@@ -332,6 +332,102 @@ The deployment is the trigger. N+1 policy evaluation and incomplete cache identi
 
 CPU, memory, zone-local routing, TLS, and lock waits were plausible but not dominant. State these negative findings so future readers understand the boundaries of the conclusion.
 
+### Practice: trace one rejected search from HTTP to the admission gate
+
+The incident has an HTTP 503 and an apparent missing database span. In this self-contained rehearsal, one search occupies the only admission slot. A second search receives a 503, then a third follows the normal path after the slot is released. Predict which requests reach SQLite and what evidence can distinguish an admission rejection from failure during a query.
+
+Run this Python 3 fixture. It uses a disposable SQLite file, an OS-selected loopback port, and two events to hold and release the slot at known points. The client reads real HTTP responses, and the server records an operation phase keyed by the same probe identity.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from queue import Queue
+import sqlite3
+from tempfile import TemporaryDirectory
+from threading import BoundedSemaphore, Event, Thread
+
+
+def rehearse(database):
+    with closing(sqlite3.connect(database)) as setup:
+        with setup:
+            setup.execute("CREATE TABLE search_projection (version INTEGER NOT NULL)")
+            setup.execute("INSERT INTO search_projection VALUES (42)")
+
+    slot = BoundedSemaphore(1)
+    occupied = Event()
+    release = Event()
+    observations = Queue()
+
+    class SearchHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            probe = self.headers["X-Lab-Probe"]
+            if not slot.acquire(blocking=False):
+                self.reply(probe, 503, "admission_rejected", b"busy")
+                return
+            try:
+                if probe == "held":
+                    occupied.set()
+                    if not release.wait(timeout=3):
+                        raise TimeoutError("Fixture did not release the running search")
+                with closing(sqlite3.connect(database)) as reader:
+                    version, = reader.execute("SELECT version FROM search_projection").fetchone()
+            finally:
+                slot.release()
+            self.reply(probe, 200, "projection_read", str(version).encode("ascii"))
+
+        def reply(self, probe, status, phase, body):
+            observations.put((probe, phase))
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    def search(port, probe):
+        with closing(HTTPConnection("127.0.0.1", port, timeout=4)) as connection:
+            connection.request("GET", "/search", headers={"X-Lab-Probe": probe})
+            response = connection.getresponse()
+            return response.status, response.read()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), SearchHandler) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            with ThreadPoolExecutor(max_workers=1) as callers:
+                held = callers.submit(search, server.server_port, "held")
+                try:
+                    assert occupied.wait(timeout=2)
+                    assert search(server.server_port, "rejected") == (503, b"busy")
+                finally:
+                    release.set()
+                assert held.result(timeout=4) == (200, b"42")
+                assert search(server.server_port, "recovery") == (200, b"42")
+        finally:
+            server.shutdown()
+            worker.join()
+
+    phases = dict(observations.get(timeout=2) for _ in range(3))
+    assert phases == {
+        "held": "projection_read",
+        "rejected": "admission_rejected",
+        "recovery": "projection_read",
+    }
+    print("Correlated all three HTTP responses with their server-side phase.")
+
+
+with TemporaryDirectory() as directory:
+    rehearse(Path(directory) / "search.db")
+```
+
+The rejected probe maps to an explicit admission decision. The two successful probes map to a projection read and return the expected version. Preserve both sides of the join when you test a real system. Trace sampling or missing instrumentation can remove a database span, while an explicit decision at a verified call boundary can identify where that request stopped.
+
+The final probe verifies the local service path and the expected data after capacity is available again. A production declaration of recovery also needs representative demand, policy and tenant checks, and verified runtime identity. See [Chapter 118](118-debugging-as-hypothesis-testing.md) for ranking the hypotheses and [Chapter 125](125-io-network-and-database-performance.md) for separating queue and query work.
+
 ## 16. Choose a reversible mitigation
 
 The incident commander approves one change: route candidate digest `sha256:d91` to zero and restore the previously verified stable digest. This action:
@@ -363,6 +459,70 @@ Recovery evidence includes:
 - temporary evidence access and diagnostic settings have owners.
 
 The incident resolves only after a representative observation window. The candidate remains quarantined; nobody retags or silently rebuilds it.
+
+### Practice: decide whether recovery has enough evidence
+
+The traffic controller reports a rollback to the approved stable digest. The incident commander still needs evidence from the request path. Compare two observation windows of equal length with the same cohort definitions. Use the 500 ms p99 search threshold and the error ceiling below 0.5% from the mitigation plan. For this fixture, the policy queue owner also requires a maximum age of 10 seconds before resolution.
+
+Predict which cohorts pass and what the first window still requires. Run this Python 3 fixture with synthetic, already-aggregated measurements from the runtime inventory, request rows, and queue metrics.
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class CohortEvidence:
+    running_release: str
+    requests: int
+    errors: int
+    p99_ms: int
+    oldest_pending_seconds: int
+
+
+approved = "stable-release"
+required = {"cell-a:small", "cell-b:large"}
+
+
+def recovery_gaps(cohorts):
+    gaps = {}
+    for name in sorted(required):
+        if name not in cohorts:
+            gaps[name] = ["missing cohort evidence"]
+            continue
+        row = cohorts[name]
+        checks = {
+            "running release": row.running_release == approved,
+            "error rate": row.requests > 0 and row.errors * 200 < row.requests,
+            "search p99": row.p99_ms < 500,
+            "policy queue age": row.oldest_pending_seconds <= 10,
+        }
+        failed = [measure for measure, passed in checks.items() if not passed]
+        if failed:
+            gaps[name] = failed
+    return gaps
+
+
+first_window = {
+    "cell-a:small": CohortEvidence(approved, 1_000, 2, 310, 4),
+    "cell-b:large": CohortEvidence("candidate-release", 500, 2, 475, 27),
+}
+later_window = {
+    "cell-a:small": CohortEvidence(approved, 1_000, 2, 315, 4),
+    "cell-b:large": CohortEvidence(approved, 500, 2, 460, 7),
+}
+assert recovery_gaps(first_window) == {
+    "cell-b:large": ["running release", "policy queue age"]
+}
+assert recovery_gaps(later_window) == {}
+assert recovery_gaps({"cell-a:small": later_window["cell-a:small"]}) == {
+    "cell-b:large": ["missing cohort evidence"]
+}
+print("Keep monitoring the first window. All four technical checks pass in the later window.")
+```
+
+Both cohorts in the first window meet the HTTP error and latency thresholds. Cell B still serves candidate traffic to the larger-tenant cohort and its oldest unfinished policy request is above the bound. Reconcile the traffic controller with the running revision and let policy work drain before resolving. The later reading satisfies these technical checks. Resolution additionally requires the independent isolation and data reconciliation evidence above, a representative validation window, and owners for temporary measures.
+
+Use an immutable artifact digest for runtime identity in an actual investigation. The readable release names keep this fixture focused on the joins. Compare request results by affected population as discussed in [Chapter 118](118-debugging-as-hypothesis-testing.md) and verify the recovery decision with the incident roles from [Chapter 127](127-incident-response-and-operational-coordination.md).
 
 ## 18. Design the durable correction
 
