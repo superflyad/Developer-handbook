@@ -470,7 +470,7 @@ For each case, record detection, blast radius, recovery version, authority requi
 
 ## 24. Make the lifecycle contract executable
 
-The following standard-library model validates one private production bucket with version recovery, explicit encryption, bounded lifecycle, and safe event consumers. It is deliberately stricter than every possible S3 design.
+This local checker validates one private bucket's design. Record separate minimum windows for keeping a version current and for recovering it after an overwrite or delete. S3 counts noncurrent days from the creation of the successor version. A rule can also require newer noncurrent versions before an older version becomes eligible for permanent deletion. Record Object Lock protection separately for each protected version. [S3 lifecycle timing and noncurrent rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html) · [S3 Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html).
 
 ```python
 from __future__ import annotations
@@ -481,18 +481,19 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class DataLifecycle:
     prefix: str
-    retention_days: int
+    minimum_current_days: int
+    minimum_recovery_days: int
     current_transition_days: int | None
     current_expiration_days: int | None
     noncurrent_expiration_days: int
-    minimum_recoverable_versions: int
+    newer_noncurrent_versions_to_retain: int
     replication_required: bool
 
     def validate(self) -> None:
         if not self.prefix or not self.prefix.endswith("/"):
             raise ValueError("lifecycle prefix must be explicit and end with /")
-        if self.retention_days < 1:
-            raise ValueError(f"{self.prefix}: retention must be positive")
+        if min(self.minimum_current_days, self.minimum_recovery_days) < 1:
+            raise ValueError(f"{self.prefix}: review needs positive current and recovery windows")
         if self.current_transition_days is not None:
             if self.current_transition_days < 0:
                 raise ValueError(f"{self.prefix}: transition age cannot be negative")
@@ -503,13 +504,13 @@ class DataLifecycle:
                 raise ValueError(f"{self.prefix}: transition must precede expiration")
         if (
             self.current_expiration_days is not None
-            and self.current_expiration_days < self.retention_days
+            and self.current_expiration_days < self.minimum_current_days
         ):
-            raise ValueError(f"{self.prefix}: current expiration violates retention")
-        if self.noncurrent_expiration_days < self.retention_days:
-            raise ValueError(f"{self.prefix}: noncurrent expiration violates retention")
-        if self.minimum_recoverable_versions < 1:
-            raise ValueError(f"{self.prefix}: preserve at least one recoverable version")
+            raise ValueError(f"{self.prefix}: current expiration violates the visibility window")
+        if self.noncurrent_expiration_days < self.minimum_recovery_days:
+            raise ValueError(f"{self.prefix}: noncurrent expiration violates the recovery window")
+        if not 1 <= self.newer_noncurrent_versions_to_retain <= 100:
+            raise ValueError(f"{self.prefix}: configured newer noncurrent count must be 1 through 100")
 
 
 @dataclass(frozen=True)
@@ -577,9 +578,10 @@ class BucketContract:
             consumer.validate()
 ```
 
-The tests cover the destructive and asynchronous boundaries:
+This fixture records a prefix filter because AWS requires a filter when setting the newer noncurrent version count. The count is a rule condition; version inventory and a successful version-specific read provide recovery evidence.
 
 ```python
+from dataclasses import replace
 import unittest
 
 from s3_contract import BucketContract, DataLifecycle, EventConsumer
@@ -600,11 +602,12 @@ def valid_contract() -> BucketContract:
         lifecycles=(
             DataLifecycle(
                 prefix="records/",
-                retention_days=365,
+                minimum_current_days=365,
+                minimum_recovery_days=30,
                 current_transition_days=30,
                 current_expiration_days=2555,
-                noncurrent_expiration_days=730,
-                minimum_recoverable_versions=2,
+                noncurrent_expiration_days=90,
+                newer_noncurrent_versions_to_retain=2,
                 replication_required=True,
             ),
         ),
@@ -625,37 +628,33 @@ class BucketContractTests(unittest.TestCase):
         valid_contract().validate()
 
     def test_public_access_gap_is_rejected(self) -> None:
-        contract = valid_contract()
-        broken = BucketContract(**{
-            **contract.__dict__,
-            "block_public_access": (True, True, False, True),
-        })
+        contract = replace(valid_contract(), block_public_access=(True, True, False, True))
         with self.assertRaisesRegex(ValueError, "all Block Public Access"):
-            broken.validate()
+            contract.validate()
 
     def test_missing_versioning_is_rejected(self) -> None:
-        contract = valid_contract()
-        broken = BucketContract(**{**contract.__dict__, "versioning": "Suspended"})
         with self.assertRaisesRegex(ValueError, "requires versioning"):
-            broken.validate()
+            replace(valid_contract(), versioning="Suspended").validate()
 
-    def test_expiration_before_retention_is_rejected(self) -> None:
-        contract = valid_contract()
-        lifecycle = DataLifecycle(**{
-            **contract.lifecycles[0].__dict__,
-            "current_expiration_days": 90,
-        })
-        broken = BucketContract(**{**contract.__dict__, "lifecycles": (lifecycle,)})
-        with self.assertRaisesRegex(ValueError, "violates retention"):
-            broken.validate()
+    def test_current_expiration_checks_visibility_window(self) -> None:
+        lifecycle, = valid_contract().lifecycles
+        with self.assertRaisesRegex(ValueError, "visibility window"):
+            replace(lifecycle, current_expiration_days=90).validate()
+
+    def test_noncurrent_expiration_checks_recovery_window(self) -> None:
+        lifecycle, = valid_contract().lifecycles
+        with self.assertRaisesRegex(ValueError, "recovery window"):
+            replace(lifecycle, noncurrent_expiration_days=14).validate()
+
+    def test_newer_noncurrent_count_must_fit_aws_rule_limit(self) -> None:
+        lifecycle, = valid_contract().lifecycles
+        with self.assertRaisesRegex(ValueError, "count must be 1 through 100"):
+            replace(lifecycle, newer_noncurrent_versions_to_retain=101).validate()
 
     def test_non_idempotent_event_consumer_is_rejected(self) -> None:
         contract = valid_contract()
-        consumer = EventConsumer(**{
-            **contract.consumers[0].__dict__,
-            "idempotent": False,
-        })
-        broken = BucketContract(**{**contract.__dict__, "consumers": (consumer,)})
+        consumer, = contract.consumers
+        broken = replace(contract, consumers=(replace(consumer, idempotent=False),))
         with self.assertRaisesRegex(ValueError, "duplicate and unordered"):
             broken.validate()
 
@@ -670,7 +669,7 @@ Save the blocks as `s3_contract.py` and `test_s3_contract.py`, then run:
 python -m unittest -v test_s3_contract.py
 ```
 
-The values are architectural examples, not universal retention advice. A production verifier should use authorized read-only APIs to inspect bucket Region, ownership controls, public-access blocks, policies, encryption, versioning, Object Lock, lifecycle, replication, notifications, inventory, logging, metrics, and sample object metadata. It must not upload, restore, replicate, retag, or delete objects during validation.
+For example, choose a version written on January 1 and replaced on April 1 at 10:30 UTC. With `NoncurrentDays` set to 90, 90 days from that replacement ends on June 30 at 10:30 UTC, which S3 rounds to July 1 at 00:00 UTC. This gives an eligibility time, subject to the configured newer-version count, any Object Lock protection, and asynchronous lifecycle processing. For actual recovery, record the key and exact version ID, confirm the principal can read and decrypt that version, and preserve the current marker or version until a reviewed recovery step is ready. A production verifier should use authorized read-only APIs to inspect bucket Region, ownership controls, public-access blocks, policies, encryption, versioning, Object Lock, lifecycle, replication, notifications, inventory, logging, metrics, and sample object metadata. It must not upload, restore, replicate, retag, or delete objects during validation.
 
 ## 25. Review an S3 data lifecycle
 
