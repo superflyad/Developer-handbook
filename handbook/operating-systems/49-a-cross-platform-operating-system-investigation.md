@@ -376,6 +376,19 @@ Produce a one-page handoff with the layer map, five timestamped observations, a 
 
 Part IV established local namespaces, execution, resources, supervision, and authorization. Part V follows data beyond one host: addressing, routing, DNS, transport, HTTP, TLS, SSH, firewalls, and network troubleshooting.
 
+### Practice: build a cross-platform reproduction record
+
+A teammate reports that a tool opens a report on Windows but fails from a Linux job. Write a two-column reproduction record that gives each developer the same observations to collect.
+
+| Observation to collect | Example question |
+| --- | --- |
+| Working directory and input path | Which base directory interprets the relative input? Which grammar produced the path? |
+| Executable and invocation | Which program received the operands, and were any values split or expanded first? |
+| Stream attachment | Is the failing stream an inherited terminal, a pipe, or a file? |
+| Result | What did the process write and return, and what observation establishes that the intended file was used? |
+
+Keep the platform-specific commands with the record and use a shared synthetic fixture where possible. For example, if records differ only because one caller turned brackets into a wildcard, fix that caller and compare the same literal path again. Use [the path selection lab](../terminal/14-safe-file-and-directory-operations.md#practice-observe-how-a-bracketed-filename-is-selected) and [the stream attachment lab](../foundations/06-terminal-emulators-the-window-into-unix.md#practice-measure-terminal-attachment-before-comparing-output) to collect evidence before changing the tool.
+
 ## References
 
 - [Linux `/proc` Filesystem](https://docs.kernel.org/filesystems/proc.html)
