@@ -99,6 +99,16 @@ chapter does not establish. Then give me one scenario to reason through.
 
 Check the cited passage when an answer affects a production change, security boundary, data recovery plan, or cost decision. Follow the chapter's primary references for behavior that may have changed since publication. If the answer cannot identify supporting text, treat the claim as unverified and report the gap through the chapter's edit link.
 
+## Choose an environment for the observation
+
+Before running a practice, pick the smallest environment that can show the behavior you need. Write the expected observation, then check the chapter's platform, tool, and access requirements.
+
+- **Local fixture.** Use temporary files, local processes, or synthetic data to check an input, output, state transition, or recovery decision. For example, use [minimal reproductions](handbook/observability/119-reproducing-failures-and-building-minimal-cases.md) to make a failed report validation repeatable.
+- **Disposable runtime.** Use an isolated container or test cluster when the runtime supplies the behavior you need to observe. For a report worker, verify readiness and what survives a restart using [the container delivery workflow](handbook/containers/89-a-complete-container-delivery-workflow.md).
+- **Managed environment.** Use an authorized sandbox when evidence depends on service configuration, identity, quotas, or failover. Check the execution target first and follow [the infrastructure delivery workflow](handbook/aws/105-infrastructure-as-code-and-a-complete-aws-delivery-lifecycle.md) to capture execution and cleanup evidence.
+
+If the required environment is unavailable, keep the local result and state the remaining proof in concrete terms. For example, a local fixture can show how a worker handles a repeated report request. To check queue delivery in a managed environment, identify the queue and consumer configuration, then record what the actual worker receives after a timed-out attempt.
+
 ## Content workflow
 
 Conversation and experimentation are the drafting environment. GitHub is the publication environment.
