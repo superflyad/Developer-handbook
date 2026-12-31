@@ -89,6 +89,41 @@ Use ranges when precision is unavailable. State the measurement method and uncer
 
 Keep response duration separate from user-impact duration. A team may continue cleanup after users recover, or users may experience silent data corruption before detection.
 
+### Practice: report user impact when attempts and outcomes differ
+
+During a short write incident, client telemetry records six HTTP attempts for four logical task assignments. All four valid operations started in the affected cohort and have passed their deadlines. Two were retried. Predict how many user journeys missed the deadline when a later durable outcome is available for some, but not all, of the timeouts.
+
+Run the Python 3 fixture. It stores client attempt outcomes and independently reconciled outcomes by operation identity. The example labels late delivery and confirmed failure as missed deadlines.
+
+```python
+attempts = [
+    ("a", "503"), ("a", "200"),
+    ("b", "timeout"), ("b", "202"),
+    ("c", "503"),
+    ("d", "timeout"),
+]
+verified = {
+    "a": "on_time",
+    "b": "late",
+    "c": "terminal_failure",
+}
+
+eligible = {operation for operation, _ in attempts}
+observed = {operation: verified.get(operation, "unknown") for operation in eligible}
+confirmed_misses = sum(state in {"late", "terminal_failure"} for state in observed.values())
+unknown = sum(state == "unknown" for state in observed.values())
+failed_attempts = sum(status in {"503", "timeout"} for _, status in attempts)
+
+assert (failed_attempts, len(attempts)) == (4, 6)
+assert (confirmed_misses, len(eligible), unknown) == (2, 4, 1)
+print(f"Confirmed misses: {confirmed_misses}/{len(eligible)}; unresolved: {unknown}.")
+print(f"Misses could reach {confirmed_misses + unknown}/{len(eligible)}.")
+```
+
+Four failed attempts establish one view of the client experience. By operation, two deadline misses are confirmed and one operation remains unresolved, so the sample's missed-deadline proportion is between 50% and 75%. A `202` receipt can describe accepted work still in progress. A timeout can leave outcome unknown. Record the evidence used to reconcile each operation or publish the practical uncertainty with the impact statement.
+
+For an actual review, source the eligible logical-operation population from declared client or boundary telemetry, including any known attempts that never reached the service. Keep the visible deadline and the evidence cutoff with the count. [Google SRE's postmortem guidance](https://sre.google/workbook/postmortem-culture/) recommends quantifying impact with source evidence. [Chapter 107](../system-design/107-interfaces-contracts-and-evolution.md) explains ambiguous outcomes after timeouts.
+
 ## 6. Reconstruct a fact-based timeline
 
 Build the timeline from machine evidence and contemporaneous incident records. Use one clock and label the source:
@@ -321,6 +356,20 @@ Schedule follow-up when the review closes and when actions mature. Verify:
 Track review health over time: action age, verification rate, repeated mechanisms, detection source, mitigation time, and overdue high-priority work. Do not optimize these as vanity metrics; use them to find friction in the learning loop.
 
 A recurrence after action completion is not proof that reviews are useless. It is evidence to inspect the action's scope, mechanism, adoption, and verification.
+
+### Practice: decide whether the retry action can close
+
+An incident review assigns the API owner a containment action for post-timeout retries. Its rehearsal must use 1,000 scheduled writes, start at least 990, keep retries at or below 100, and deliver at least 980 successful writes by their deadlines. Define success as a committed write observed at the caller boundary. These are local acceptance criteria for the action, with the same dependency delay, input distribution, and measurement window for each variant.
+
+| Rehearsal | Scheduled writes | Started writes | On-time successful writes | Retry attempts |
+| --- | ---: | ---: | ---: | ---: |
+| Original policy | 1,000 | 1,000 | 850 | 240 |
+| Candidate, generator limited | 1,000 | 750 | 745 | 45 |
+| Candidate, generator sized for the test | 1,000 | 1,000 | 985 | 90 |
+
+Decide which run can support the closeout and what should be recorded separately. The limited run meets the retry ceiling while missing both the start and success requirements. Several intended requests never reached the service. The sized run meets all three thresholds in this rehearsal. Attach the exact revisions, test configuration, measurement window, and counters so a reviewer can confirm equivalent workload and fault conditions.
+
+Use the run to verify the control under the tested conditions. Follow the deployment separately if the action includes adoption in every production cell. Give the rollout verifier a concrete check, such as confirming the retry policy version and matching delivered-write and retry measures in each intended cell. If monitoring shows a new failure class or missing traffic evidence, reopen the action with that scope recorded. [Google SRE's postmortem guidance](https://sre.google/workbook/postmortem-culture/#concrete-action-items) describes a verifiable end state for an action. See [Chapter 126](126-load-testing-capacity-planning-and-failure-injection.md) for accounting for unsent workload.
 
 ## 19. Maintain knowledge as the system evolves
 
