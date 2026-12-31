@@ -276,7 +276,7 @@ Psychological safety is operationally useful. Responders must be able to report 
 
 Use a private side channel only for genuinely sensitive material. Hidden technical decisions fragment the shared picture.
 
-## 16. Hand off state, not just a meeting
+## 16. Hand off state, not just a meeting {#16-hand-off-state-not-just-a-meeting}
 
 Long incidents require rotation. A handoff should transfer:
 
@@ -700,6 +700,20 @@ It prevents duplicate investigation, contradictory changes, repeated stakeholder
 ## Practical Observation
 
 During the next incident, require every production action to fit on one line before execution: “Because we observe X, owner Y will change Z in scope S; success is A by time T, abort is B, and rollback is C.” If the team cannot complete the sentence, it is not ready to change the system.
+
+### Practice: hand off a paused rollout with a constrained rollback
+
+A rollout paused after a canary saved configurations with an explicit zero retry limit. The canary handles those records correctly. An older worker still treats zero as a missing field. A responder is taking over while the rollout remains paused.
+
+| Put in the handoff | Example entry |
+| --- | --- |
+| Affected scope | Canary cohort A can contain stored zero limits. Further writes of that value are paused |
+| Observed runtime | Candidate readers handled the zero case. The prior binary returned the default in the rehearsal |
+| Known fallback | Use only a previously verified fallback that honors zero in this cohort. Hold the older fallback pending an approved recovery plan for the affected settings |
+| Next check and owner | The incoming rollout owner verifies the active reader revision and a forced failure's retry count before expanding. The configuration owner supplies the affected record scope |
+| User-visible result | The probe sees one initial attempt and zero retries in the enabled scope. A normal probe also preserves the omitted-setting default |
+
+Closing a write control stops future writes through that path. The handoff gives the next responder a separate record of the data already saved. Use [interface compatibility](../system-design/107-interfaces-contracts-and-evolution.md) to choose a supported rollback target and [incident ownership](127-incident-response-and-operational-coordination.md#16-hand-off-state-not-just-a-meeting) to confirm that the incoming owner has the next check.
 
 ## Looking Ahead
 
