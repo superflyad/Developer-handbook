@@ -98,6 +98,57 @@ Primary, foreign-key, unique, check, and exclusion constraints can enforce part 
 
 Relational does not mean one server, one table, or no JSON. It describes a model and query algebra; product implementations differ in replication, partitioning, indexing, isolation, and operations.
 
+### Practice: enforce a tenant-scoped reference
+
+A project code can be reused by different tenants. Store the tenant together with the project code in the project key and in the task's foreign key. The database should accept a task for an existing pair and reject a task whose project code exists only in another tenant.
+
+Predict which inserts will succeed before running this Python 3.12 or later fixture. It uses an in-memory SQLite database, with statement-level autocommit so each insert can be checked independently.
+
+```python
+from contextlib import closing
+import sqlite3
+
+
+def expect_rejection(db, values, error_name):
+    try:
+        db.execute("INSERT INTO tasks VALUES (?, ?, ?)", values)
+    except sqlite3.IntegrityError as error:
+        assert error.sqlite_errorname == error_name, error
+        print(error.sqlite_errorname, values)
+    else:
+        raise AssertionError(f"Unexpected task: {values!r}")
+
+
+with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
+    db.execute("PRAGMA foreign_keys = ON")
+    assert db.execute("PRAGMA foreign_keys").fetchone() == (1,)
+    db.executescript("""
+        CREATE TABLE projects (
+            tenant_id TEXT NOT NULL,
+            project_code TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, project_code)
+        );
+        CREATE TABLE tasks (
+            tenant_id TEXT NOT NULL,
+            task_id INTEGER NOT NULL,
+            project_code TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, task_id),
+            FOREIGN KEY (tenant_id, project_code)
+                REFERENCES projects (tenant_id, project_code)
+        );
+        INSERT INTO projects VALUES ('blue', 'PLAN'), ('green', 'PLAN'), ('green', 'LAB');
+        INSERT INTO tasks VALUES ('blue', 1, 'PLAN'), ('green', 1, 'PLAN');
+    """)
+    expect_rejection(db, ("blue", 2, "LAB"), "SQLITE_CONSTRAINT_FOREIGNKEY")
+    expect_rejection(db, ("blue", 2, None), "SQLITE_CONSTRAINT_NOTNULL")
+    assert db.execute(
+        "SELECT tenant_id, task_id, project_code FROM tasks ORDER BY tenant_id, task_id"
+    ).fetchall() == [("blue", 1, "PLAN"), ("green", 1, "PLAN")]
+    assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+```
+
+Both tenants can use `PLAN` and task ID `1`. The foreign key rejects `('blue', 'LAB')` because that exact pair is missing. The `NOT NULL` constraint matters because [SQLite permits a composite foreign key with a null child component](https://sqlite.org/foreignkeys.html#fk_composite) without looking for a parent row. Enable and verify foreign-key enforcement on each SQLite connection before it starts a transaction. Authorization still has to establish which tenant the caller may act for, and reads must use the intended tenant scope. See [Chapter 115](115-security-privacy-and-multi-tenant-boundaries.md) for the other boundaries that carry that decision.
+
 ## 6. Normalize to give facts one home
 
 Normalization reduces update anomalies by decomposing data so one fact has one authoritative representation under its dependencies. If every task row repeats the project owner's email, changing the email requires updating many rows and risks disagreement.

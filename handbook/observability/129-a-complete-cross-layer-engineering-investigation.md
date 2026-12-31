@@ -364,6 +364,70 @@ Recovery evidence includes:
 
 The incident resolves only after a representative observation window. The candidate remains quarantined; nobody retags or silently rebuilds it.
 
+### Practice: decide whether recovery has enough evidence
+
+The traffic controller reports a rollback to the approved stable digest. The incident commander still needs evidence from the request path. Compare two observation windows of equal length with the same cohort definitions. Use the 500 ms p99 search threshold and the error ceiling below 0.5% from the mitigation plan. For this fixture, the policy queue owner also requires a maximum age of 10 seconds before resolution.
+
+Predict which cohorts pass and what the first window still requires. Run this Python 3 fixture with synthetic, already-aggregated measurements from the runtime inventory, request rows, and queue metrics.
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class CohortEvidence:
+    running_release: str
+    requests: int
+    errors: int
+    p99_ms: int
+    oldest_pending_seconds: int
+
+
+approved = "stable-release"
+required = {"cell-a:small", "cell-b:large"}
+
+
+def recovery_gaps(cohorts):
+    gaps = {}
+    for name in sorted(required):
+        if name not in cohorts:
+            gaps[name] = ["missing cohort evidence"]
+            continue
+        row = cohorts[name]
+        checks = {
+            "running release": row.running_release == approved,
+            "error rate": row.requests > 0 and row.errors * 200 < row.requests,
+            "search p99": row.p99_ms < 500,
+            "policy queue age": row.oldest_pending_seconds <= 10,
+        }
+        failed = [measure for measure, passed in checks.items() if not passed]
+        if failed:
+            gaps[name] = failed
+    return gaps
+
+
+first_window = {
+    "cell-a:small": CohortEvidence(approved, 1_000, 2, 310, 4),
+    "cell-b:large": CohortEvidence("candidate-release", 500, 2, 475, 27),
+}
+later_window = {
+    "cell-a:small": CohortEvidence(approved, 1_000, 2, 315, 4),
+    "cell-b:large": CohortEvidence(approved, 500, 2, 460, 7),
+}
+assert recovery_gaps(first_window) == {
+    "cell-b:large": ["running release", "policy queue age"]
+}
+assert recovery_gaps(later_window) == {}
+assert recovery_gaps({"cell-a:small": later_window["cell-a:small"]}) == {
+    "cell-b:large": ["missing cohort evidence"]
+}
+print("Keep monitoring the first window. All four technical checks pass in the later window.")
+```
+
+Both cohorts in the first window meet the HTTP error and latency thresholds. Cell B still serves candidate traffic to the larger-tenant cohort and its oldest unfinished policy request is above the bound. Reconcile the traffic controller with the running revision and let policy work drain before resolving. The later reading satisfies these technical checks. Resolution additionally requires the independent isolation and data reconciliation evidence above, a representative validation window, and owners for temporary measures.
+
+Use an immutable artifact digest for runtime identity in an actual investigation. The readable release names keep this fixture focused on the joins. Compare request results by affected population as discussed in [Chapter 118](118-debugging-as-hypothesis-testing.md) and verify the recovery decision with the incident roles from [Chapter 127](127-incident-response-and-operational-coordination.md).
+
 ## 18. Design the durable correction
 
 The corrected design changes several boundaries:
