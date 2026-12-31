@@ -39,7 +39,7 @@ The result is a coherent curriculum for working engineers, students moving beyon
 
 ## The curriculum
 
-The first edition contains **129 chapters across ten parts**, followed by a cross-cutting Engineering Patterns appendix.
+The second edition contains **129 chapters across ten parts**, followed by a cross-cutting Engineering Patterns appendix. Use [the practice index](LEARNING_ROADMAP.md#check-your-progress-with-a-practice-from-each-part) to choose a checkable exercise from any part.
 
 | Part | Chapters | Focus |
 | --- | ---: | --- |
