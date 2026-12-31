@@ -98,6 +98,57 @@ Primary, foreign-key, unique, check, and exclusion constraints can enforce part 
 
 Relational does not mean one server, one table, or no JSON. It describes a model and query algebra; product implementations differ in replication, partitioning, indexing, isolation, and operations.
 
+### Practice: enforce a tenant-scoped reference
+
+A project code can be reused by different tenants. Store the tenant together with the project code in the project key and in the task's foreign key. The database should accept a task for an existing pair and reject a task whose project code exists only in another tenant.
+
+Predict which inserts will succeed before running this Python 3.12 or later fixture. It uses an in-memory SQLite database, with statement-level autocommit so each insert can be checked independently.
+
+```python
+from contextlib import closing
+import sqlite3
+
+
+def expect_rejection(db, values, error_name):
+    try:
+        db.execute("INSERT INTO tasks VALUES (?, ?, ?)", values)
+    except sqlite3.IntegrityError as error:
+        assert error.sqlite_errorname == error_name, error
+        print(error.sqlite_errorname, values)
+    else:
+        raise AssertionError(f"Unexpected task: {values!r}")
+
+
+with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
+    db.execute("PRAGMA foreign_keys = ON")
+    assert db.execute("PRAGMA foreign_keys").fetchone() == (1,)
+    db.executescript("""
+        CREATE TABLE projects (
+            tenant_id TEXT NOT NULL,
+            project_code TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, project_code)
+        );
+        CREATE TABLE tasks (
+            tenant_id TEXT NOT NULL,
+            task_id INTEGER NOT NULL,
+            project_code TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, task_id),
+            FOREIGN KEY (tenant_id, project_code)
+                REFERENCES projects (tenant_id, project_code)
+        );
+        INSERT INTO projects VALUES ('blue', 'PLAN'), ('green', 'PLAN'), ('green', 'LAB');
+        INSERT INTO tasks VALUES ('blue', 1, 'PLAN'), ('green', 1, 'PLAN');
+    """)
+    expect_rejection(db, ("blue", 2, "LAB"), "SQLITE_CONSTRAINT_FOREIGNKEY")
+    expect_rejection(db, ("blue", 2, None), "SQLITE_CONSTRAINT_NOTNULL")
+    assert db.execute(
+        "SELECT tenant_id, task_id, project_code FROM tasks ORDER BY tenant_id, task_id"
+    ).fetchall() == [("blue", 1, "PLAN"), ("green", 1, "PLAN")]
+    assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+```
+
+Both tenants can use `PLAN` and task ID `1`. The foreign key rejects `('blue', 'LAB')` because that exact pair is missing. The `NOT NULL` constraint matters because [SQLite permits a composite foreign key with a null child component](https://sqlite.org/foreignkeys.html#fk_composite) without looking for a parent row. Enable and verify foreign-key enforcement on each SQLite connection before it starts a transaction. Authorization still has to establish which tenant the caller may act for, and reads must use the intended tenant scope. See [Chapter 115](115-security-privacy-and-multi-tenant-boundaries.md) for the other boundaries that carry that decision.
+
 ## 6. Normalize to give facts one home
 
 Normalization reduces update anomalies by decomposing data so one fact has one authoritative representation under its dependencies. If every task row repeats the project owner's email, changing the email requires updating many rows and risks disagreement.
@@ -379,6 +430,60 @@ A safe sequence is:
 
 Throttle backfills by source health, replica lag, lock impact, queue growth, and business latency. A fast migration that causes an outage is not efficient.
 
+### Practice: keep an old backfill from overwriting a newer row
+
+The task store adds a normalized title for search. The original title remains authoritative during the migration. A backfill reads revision 17, then a live writer changes the title and advances the row to revision 18. Predict what happens when the old backfill tries to save its computed value.
+
+Run this Python 3.12 or later exercise with a disposable SQLite database. It makes the scheduled steps explicit so you can test the same interleaving every time.
+
+```python
+from contextlib import closing
+import sqlite3
+
+
+def fill_title(db, task_id, observed_title, observed_revision):
+    return db.execute(
+        """
+        UPDATE tasks
+        SET normalized_title = ?
+        WHERE task_id = ? AND revision = ? AND normalized_title IS NULL
+        """,
+        (observed_title.strip().casefold(), task_id, observed_revision),
+    ).rowcount
+
+
+with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
+    db.execute(
+        "CREATE TABLE tasks (task_id INTEGER PRIMARY KEY, title TEXT, revision INTEGER)"
+    )
+    db.execute("INSERT INTO tasks VALUES (7, 'Draft', 17)")
+    db.execute("ALTER TABLE tasks ADD COLUMN normalized_title TEXT")
+    snapshot = db.execute(
+        "SELECT task_id, title, revision FROM tasks WHERE task_id = 7"
+    ).fetchone()
+
+    db.execute(
+        "UPDATE tasks SET title = ?, revision = 18, normalized_title = NULL WHERE task_id = 7",
+        ("Release Notes",),
+    )
+    assert fill_title(db, *snapshot) == 0
+    assert db.execute("SELECT normalized_title FROM tasks").fetchone() == (None,)
+
+    fresh = db.execute(
+        "SELECT task_id, title, revision FROM tasks WHERE task_id = 7"
+    ).fetchone()
+    assert fill_title(db, *fresh) == 1
+    assert fill_title(db, *fresh) == 0
+    assert db.execute("SELECT title, revision, normalized_title FROM tasks").fetchone() == (
+        "Release Notes", 18, "release notes"
+    )
+    print("Stale work discarded; the current revision was backfilled once.")
+```
+
+The revision predicate rejects the old computation even though the destination is still empty. The null predicate lets a second attempt recognize a completed fill at the same revision. After a zero-row update, inspect fresh state to distinguish a version change, completed work, and a missing row. Before cutting reads over, reconcile rows still pending and ensure every live writer updates the derived value or marks it pending in the same write.
+
+[SQLite's ADD COLUMN](https://www.sqlite.org/lang_altertable.html#altertabaddcol) and [UPDATE](https://www.sqlite.org/lang_update.html) documentation describe the two database operations. The guards rely on an authoritative revision that changes when the source value changes. A production backfill also needs checkpointing and throttling against the online workload.
+
 ## 23. Match the task system to a small storage portfolio
 
 For the task system, one defensible initial model is:
@@ -647,6 +752,62 @@ Choose one field visible in your product and enumerate every place it exists: au
 ## Phase 1 Complete
 
 Chapters 106–108 turn an ambiguous request into a measurable system model, stable behavioral contracts, and an owned data model. Part IX can now reason about scale and coordination without inventing requirements or treating storage as a product checklist.
+
+### Practice: verify the database after a migration aborts
+
+A release adds a nonnegative constraint to retry limits and converts old null values to the default. The existing dataset includes zero and one invalid historical row. Test what remains after a failed migration before deciding that a retry is safe.
+
+```python
+import sqlite3
+from contextlib import closing
+
+
+def migrate(database):
+    with database:
+        database.execute("BEGIN")
+        database.execute(
+            """CREATE TABLE jobs_next (
+                id TEXT PRIMARY KEY,
+                retry_limit INTEGER NOT NULL CHECK (retry_limit >= 0)
+            )"""
+        )
+        database.execute(
+            """INSERT INTO jobs_next
+               SELECT id, COALESCE(retry_limit, 3) FROM jobs"""
+        )
+
+
+with closing(sqlite3.connect(":memory:")) as database:
+    database.execute("CREATE TABLE jobs (id TEXT PRIMARY KEY, retry_limit INTEGER)")
+    database.executemany(
+        "INSERT INTO jobs VALUES (?, ?)",
+        [("default", None), ("disabled", 0), ("invalid", -1)],
+    )
+    database.commit()
+    before = database.execute("SELECT * FROM jobs ORDER BY id").fetchall()
+
+    try:
+        migrate(database)
+    except sqlite3.IntegrityError:
+        missing = database.execute(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'jobs_next'"
+        ).fetchall()
+        assert not missing
+        assert database.execute("SELECT * FROM jobs ORDER BY id").fetchall() == before
+        print("failed migration kept the old rows and removed the replacement table")
+    else:
+        raise AssertionError("expected the known invalid fixture to fail")
+
+    database.execute("UPDATE jobs SET retry_limit = 1 WHERE id = 'invalid'")
+    database.commit()
+    migrate(database)
+    assert database.execute("SELECT * FROM jobs_next ORDER BY id").fetchall() == [
+        ("default", 3), ("disabled", 0), ("invalid", 1),
+    ]
+    print("verified converted defaults and preserved zero")
+```
+
+The explicit transaction in this fixture groups table creation and the copy. [SQLite documents its transactions](https://sqlite.org/lang_transaction.html), and [Python documents how the connection context manager handles transaction completion](https://docs.python.org/3.14/library/sqlite3.html#how-to-use-the-connection-context-manager). The repair value belongs to this known fixture. For a real invalid row, document who chooses the correction, which readers remain on the old table, and what observations allow promotion of the replacement.
 
 ## Looking Ahead
 
