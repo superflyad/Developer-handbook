@@ -540,6 +540,50 @@ Use state machines when transitions matter. Use immutable events when history ma
 
 [Identity Before Authority](#identity-before-authority), [Automate Repetitive Work](#automate-repetitive-work), and [Stable Interfaces](#stable-interfaces).
 
+### Practice: reject completion from a former owner
+
+A scheduler reassigns a job to a new worker. The first worker can still send a late completion. Model the ownership generation in the job record, then check both workers against the same completion rule. This Python 3.11+ fixture uses one in-memory SQLite database to make the event order explicit.
+
+```python
+import sqlite3
+from contextlib import closing
+
+
+def complete(database, job_id, worker, generation):
+    return database.execute(
+        """UPDATE jobs SET state = 'done'
+           WHERE job_id = ? AND owner = ? AND generation = ? AND state = 'running'""",
+        (job_id, worker, generation),
+    ).rowcount
+
+
+with closing(sqlite3.connect(":memory:")) as database:
+    database.execute(
+        "CREATE TABLE jobs (job_id TEXT PRIMARY KEY, owner TEXT, generation INTEGER, state TEXT)"
+    )
+    database.execute("INSERT INTO jobs VALUES (?, ?, ?, ?)", ("r17", "worker-a", 1, "running"))
+    database.commit()
+
+    moved = database.execute(
+        """UPDATE jobs SET owner = ?, generation = generation + 1
+           WHERE job_id = ? AND owner = ? AND generation = ? AND state = 'running'""",
+        ("worker-b", "r17", "worker-a", 1),
+    )
+    assert moved.rowcount == 1
+    database.commit()
+
+    late = complete(database, "r17", "worker-a", 1)
+    still_active = database.execute("SELECT state FROM jobs WHERE job_id = 'r17'").fetchone()
+    on_time = complete(database, "r17", "worker-b", 2)
+    database.commit()
+    final = database.execute("SELECT owner, generation, state FROM jobs").fetchone()
+    assert late == 0 and still_active == ("running",)
+    assert on_time == 1 and final == ("worker-b", 2, "done")
+    print(late, on_time, final)
+```
+
+Read the [Python SQLite modification count](https://docs.python.org/3.14/library/sqlite3.html#sqlite3.Cursor.rowcount) as evidence for the conditional write. The fixture checks ownership at the state transition. A design that also writes to a remote system must independently specify how that system recognizes or rejects stale effects. Use [work queue recovery](../automation/76-scheduling-concurrency-and-work-queues.md) to identify which state needs the guard and which actor can reconcile a late result.
+
 ## Failure Containment
 
 ### Intent
