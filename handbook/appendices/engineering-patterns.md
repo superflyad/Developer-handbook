@@ -71,6 +71,19 @@ Layering becomes harmful when it creates pass-through tiers, hides necessary con
 
 [Separation of Concerns](#separation-of-concerns), [Stable Interfaces](#stable-interfaces), and [Failure Containment](#failure-containment).
 
+### Practice: find the incomplete step after acceptance
+
+A customer receives HTTP 202 for a report request, then says the report never appeared. The receipt includes job ID `r17`. [HTTP 202 describes accepted processing that has yet to finish](https://www.rfc-editor.org/rfc/rfc9110.html#name-202-accepted). Start with the receipt and ask which subsequent transition you can prove for that exact job.
+
+| Evidence for `r17` | Next check |
+| --- | --- |
+| Receipt exists, job lookup is missing | Check where the acceptance path should have persisted the job and which store the lookup uses |
+| Job is running, no worker completion is recorded | Check the worker's active attempt and deadline |
+| Worker completed, publication pointer still names the earlier report | Inspect the promotion attempt, its validation result, and its owner |
+| Pointer names the new report, reader still sees the earlier one | Compare the customer's resolved route and observed report identity with the publisher's evidence |
+
+Write a handoff with the job identifier, the last verified transition, and the next test. If the worker shows completion and the pointer still names the earlier report, give the publication owner both observations. Then use [work queue state](../automation/76-scheduling-concurrency-and-work-queues.md) and the [cross-layer investigation](../observability/129-a-complete-cross-layer-engineering-investigation.md) to check what each component can establish.
+
 ## Separation of Concerns
 
 ### Intent
@@ -115,6 +128,42 @@ An authorization policy can be evaluated separately from HTTP routing, but enfor
 
 [Layered Systems](#layered-systems), [Identity Before Authority](#identity-before-authority), and [Explicit State and Ownership](#explicit-state-and-ownership).
 
+### Practice: change the delivery mode without changing policy
+
+A reporting tool gains a dry-run mode. Its acceptance rule still rejects oversized batches. Check the decision and the publication call independently. Run the fixture in Python 3.11 or later.
+
+```python
+from unittest.mock import Mock
+
+
+def decide(record_count):
+    return "accepted" if 1 <= record_count <= 100 else "rejected"
+
+
+def process(report_id, record_count, *, apply, publish):
+    decision = decide(record_count)
+    if apply and decision == "accepted":
+        publish(report_id)
+    return decision
+
+
+for record_count, expected in ((20, "accepted"), (101, "rejected")):
+    writer = Mock()
+    preview = process("r17", record_count, apply=False, publish=writer)
+    writer.assert_not_called()
+
+    result = process("r17", record_count, apply=True, publish=writer)
+    assert result == preview == expected
+    if expected == "accepted":
+        writer.assert_called_once_with("r17")
+    else:
+        writer.assert_not_called()
+
+    print(record_count, result, "writer calls", writer.call_count)
+```
+
+[Python's mock assertions](https://docs.python.org/3.14/library/unittest.mock.html#unittest.mock.Mock.assert_not_called) let the test observe the attempted effect without calling a real publisher. The review has separate questions about the decision and the effect. Carry the decision fixtures forward when the product rule changes. Carry the call assertions forward when the delivery mechanism changes. Use the [automation testing chapter](../automation/73-testing-linting-and-type-checking-automation.md) to add a separate integration check for the actual publisher.
+
 ## Composition over Complexity
 
 ### Intent
@@ -156,6 +205,48 @@ Composition is not automatically simpler. A monolith with clear modules may be m
 ### Related patterns
 
 [Small Tools, Loosely Coupled](#small-tools-loosely-coupled), [Stable Interfaces](#stable-interfaces), and [Failure Containment](#failure-containment).
+
+### Practice: locate the retry boundary
+
+A workflow sends a report and then records its delivery. The report service accepted the first send, but the audit writer failed. Compare retrying the whole workflow with retrying the failing step. The fixture represents acceptance as an append to a list and retries once.
+
+```python
+def rehearse(retry_whole_workflow):
+    deliveries = []
+    audit = []
+    attempts = 0
+
+    def record(report):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("audit store unavailable")
+        audit.append(report)
+
+    def send_and_record(report):
+        deliveries.append(report)
+        record(report)
+
+    try:
+        send_and_record("r17")
+    except OSError:
+        if retry_whole_workflow:
+            send_and_record("r17")
+        else:
+            record("r17")
+
+    return len(deliveries), audit
+
+
+whole = rehearse(True)
+step = rehearse(False)
+assert whole == (2, ["r17"])
+assert step == (1, ["r17"])
+print("whole workflow", whole)
+print("failed step", step)
+```
+
+A successful final audit row leaves the duplicate send invisible unless the test observes deliveries. The narrow retry relies on knowing the first send was accepted. When the response is ambiguous or the process can restart between steps, apply [state and retries](../automation/74-idempotency-state-retries-and-recovery.md) to choose a durable checkpoint, provider lookup, or stable idempotency key before repeating the effect.
 
 ## Stable Interfaces
 
@@ -201,6 +292,43 @@ Prefer additive evolution when semantics remain compatible. Test consumers again
 
 [Composition over Complexity](#composition-over-complexity), [Convention over Unnecessary Configuration](#convention-over-unnecessary-configuration), and [Explicit State and Ownership](#explicit-state-and-ownership).
 
+### Practice: check compatibility from the reader's side
+
+A report producer proposes adding an optional field to a CSV export. Before approving it, check existing consumers against the proposed output. One consumer unpacks two fields in order. The other requests two named columns. Run Python 3.11 or later to compare both contracts.
+
+```python
+import csv
+import io
+
+current = "task_id,status\nr17,ready\n"
+expanded = "task_id,status,owner\nr17,ready,team-a\n"
+renamed = "run_id,status,owner\nr17,ready,team-a\n"
+
+
+def positional(report):
+    rows = csv.reader(io.StringIO(report))
+    next(rows)
+    task_id, status = next(rows)
+    return task_id, status
+
+
+def by_name(report):
+    row = next(csv.DictReader(io.StringIO(report)))
+    return row["task_id"], row["status"]
+
+
+for name, report in (("current", current), ("expanded", expanded), ("renamed", renamed)):
+    for reader in (positional, by_name):
+        try:
+            print(name, reader.__name__, reader(report))
+        except (ValueError, KeyError) as error:
+            print(name, reader.__name__, type(error).__name__)
+```
+
+Both consumers read the current report. Adding a column breaks the positional consumer, and the named consumer still returns `("r17", "ready")`. Renaming `task_id` breaks the named consumer too. [Python's CSV documentation](https://docs.python.org/3.14/library/csv.html#csv.DictReader) describes how `DictReader` uses the initial row for field names when none are supplied.
+
+Use [Interfaces, Contracts, and Evolution](../system-design/107-interfaces-contracts-and-evolution.md) to state the compatibility promise. If the positional reader is supported, keep the old output available or coordinate its upgrade before releasing the added field. Keep both fixtures in the producer's checks and record which consumers each fixture represents.
+
 ## Least Privilege
 
 ### Intent
@@ -243,6 +371,41 @@ Design recovery before tightening access. A policy that prevents authorized roll
 ### Related patterns
 
 [Identity Before Authority](#identity-before-authority), [Failure Containment](#failure-containment), and [Explicit State and Ownership](#explicit-state-and-ownership).
+
+### Practice: verify a read-only connection
+
+A report consumer needs to read a database. Verify both sides of the grant by reading the intended record and attempting a write with the same connection. This Python 3.11+ fixture creates its own SQLite database in a temporary directory.
+
+```python
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    database = Path(directory) / "report state.db"
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("CREATE TABLE reports (report_id TEXT, state TEXT)")
+        writer.execute("INSERT INTO reports VALUES (?, ?)", ("r17", "ready"))
+        writer.commit()
+
+    uri = database.resolve().as_uri() + "?mode=ro"
+    query = "SELECT state FROM reports WHERE report_id = ?"
+    with closing(sqlite3.connect(uri, uri=True)) as reporter:
+        assert reporter.execute(query, ("r17",)).fetchone() == ("ready",)
+        try:
+            reporter.execute("UPDATE reports SET state = ?", ("archived",))
+        except sqlite3.OperationalError as error:
+            assert error.sqlite_errorcode == sqlite3.SQLITE_READONLY, error
+            print(error.sqlite_errorname)
+        else:
+            raise AssertionError("the reporting connection allowed a write")
+
+    with closing(sqlite3.connect(uri, uri=True)) as verifier:
+        assert verifier.execute(query, ("r17",)).fetchone() == ("ready",)
+```
+
+[SQLite documents the `mode=ro` URI option](https://sqlite.org/uri.html) for the database opened by that connection. The positive and negative checks exercise the same principal or connection choice in a least-privilege review. Here the restriction belongs to this connection. If the reporting process needs to lack filesystem write access or a database server's write privileges, test those controls independently using the identity it will actually run as. See [Identity, Authentication, Authorization, and Permissions](../foundations/07-identity-authentication-authorization-and-permissions.md) for the boundary to name in that test.
 
 ## Identity Before Authority
 
@@ -374,6 +537,19 @@ Automate a decision only when the decision rule is stable and observable. Keep h
 
 [Explicit State and Ownership](#explicit-state-and-ownership), [Least Privilege](#least-privilege), and [Failure Containment](#failure-containment).
 
+### Practice: estimate recurring savings after exceptions
+
+A team spends five minutes per report on 20 reports each week. It proposes a job that leaves one minute of review per report and takes 25 minutes of weekly maintenance. Each exception adds 12 minutes for investigation and completion. The initial build takes 90 minutes.
+
+| Observed exception rate | Weekly automated work | Weekly difference from 100 minutes of manual work |
+| --- | ---: | ---: |
+| 2 exceptions | 20 + 25 + 24 = 69 minutes | 31 minutes saved |
+| 6 exceptions | 20 + 25 + 72 = 117 minutes | 17 minutes added |
+
+At two exceptions per week the initial build costs about three weeks of savings. At five exceptions the job takes 105 minutes. Before making it the default, define who completes exceptions and what qualifies as one. Trial it on the same mix of inputs as the manual work. Track end-to-end minutes and the exception count by cause.
+
+Use [Deciding What to Automate](../automation/64-deciding-what-to-automate.md) to identify a narrower part of the task to keep automated if exceptions dominate. Use the [post-incident learning chapter](../observability/128-post-incident-learning-and-continuous-improvement.md) to assign the decision and a date to recheck the evidence.
+
 ## Explicit State and Ownership
 
 ### Intent
@@ -418,6 +594,50 @@ Use state machines when transitions matter. Use immutable events when history ma
 ### Related patterns
 
 [Identity Before Authority](#identity-before-authority), [Automate Repetitive Work](#automate-repetitive-work), and [Stable Interfaces](#stable-interfaces).
+
+### Practice: reject completion from a former owner
+
+A scheduler reassigns a job to a new worker. The first worker can still send a late completion. Model the ownership generation in the job record, then check both workers against the same completion rule. This Python 3.11+ fixture uses one in-memory SQLite database to make the event order explicit.
+
+```python
+import sqlite3
+from contextlib import closing
+
+
+def complete(database, job_id, worker, generation):
+    return database.execute(
+        """UPDATE jobs SET state = 'done'
+           WHERE job_id = ? AND owner = ? AND generation = ? AND state = 'running'""",
+        (job_id, worker, generation),
+    ).rowcount
+
+
+with closing(sqlite3.connect(":memory:")) as database:
+    database.execute(
+        "CREATE TABLE jobs (job_id TEXT PRIMARY KEY, owner TEXT, generation INTEGER, state TEXT)"
+    )
+    database.execute("INSERT INTO jobs VALUES (?, ?, ?, ?)", ("r17", "worker-a", 1, "running"))
+    database.commit()
+
+    moved = database.execute(
+        """UPDATE jobs SET owner = ?, generation = generation + 1
+           WHERE job_id = ? AND owner = ? AND generation = ? AND state = 'running'""",
+        ("worker-b", "r17", "worker-a", 1),
+    )
+    assert moved.rowcount == 1
+    database.commit()
+
+    late = complete(database, "r17", "worker-a", 1)
+    still_active = database.execute("SELECT state FROM jobs WHERE job_id = 'r17'").fetchone()
+    on_time = complete(database, "r17", "worker-b", 2)
+    database.commit()
+    final = database.execute("SELECT owner, generation, state FROM jobs").fetchone()
+    assert late == 0 and still_active == ("running",)
+    assert on_time == 1 and final == ("worker-b", 2, "done")
+    print(late, on_time, final)
+```
+
+Read the [Python SQLite modification count](https://docs.python.org/3.14/library/sqlite3.html#sqlite3.Cursor.rowcount) as evidence for the conditional write. The fixture checks ownership at the state transition. A design that also writes to a remote system must independently specify how that system recognizes or rejects stale effects. Use [work queue recovery](../automation/76-scheduling-concurrency-and-work-queues.md) to identify which state needs the guard and which actor can reconcile a late result.
 
 ## Failure Containment
 
@@ -465,6 +685,53 @@ Containment includes security: tenant scope, least privilege, network boundaries
 
 [Least Privilege](#least-privilege), [Explicit State and Ownership](#explicit-state-and-ownership), and [Layered Systems](#layered-systems).
 
+### Practice: bound a local helper call
+
+A report command calls a helper. Give the helper a short completion budget and treat a timeout as a failed attempt before publication. This Python 3.11+ exercise uses a direct Python child and a temporary report.
+
+```python
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+HELPER = """
+import sys
+import time
+
+if sys.argv[1] == "stalled":
+    time.sleep(20)
+print("report r18")
+"""
+
+
+def refresh(report, mode):
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-c", HELPER, mode],
+            capture_output=True, text=True, check=True, timeout=2,
+        )
+    except subprocess.TimeoutExpired:
+        return "timed out"
+
+    report.write_text(completed.stdout, encoding="utf-8")
+    return "published"
+
+
+with TemporaryDirectory() as directory:
+    report = Path(directory) / "report.txt"
+    report.write_text("report r17\n", encoding="utf-8")
+    stalled = refresh(report, "stalled")
+    assert stalled == "timed out" and report.read_text(encoding="utf-8") == "report r17\n"
+    print(stalled, report.read_text(encoding="utf-8").strip())
+
+    recovered = refresh(report, "normal")
+    assert recovered == "published" and report.read_text(encoding="utf-8") == "report r18\n"
+    print(recovered, report.read_text(encoding="utf-8").strip())
+```
+
+[Python documents the `subprocess.run` timeout](https://docs.python.org/3.14/library/subprocess.html#subprocess.run) and the wait for the terminated direct child. Process creation may add time before the timeout can be applied. This fixture observes one subprocess and reads the report after each call. If a real helper starts descendants, determine their lifecycle separately. If readers open the report during publication, add the [interrupted publication test](#using-the-patterns-together) for the writer. Use [resilience and timeout budgets](../system-design/114-resilience-timeouts-retries-and-failure-containment.md) to choose where this call fits in the caller's wider deadline.
+
 ## Convention over Unnecessary Configuration
 
 ### Intent
@@ -510,6 +777,55 @@ Convention also has a stopping condition: when contexts have genuinely different
 
 [Stable Interfaces](#stable-interfaces), [Separation of Concerns](#separation-of-concerns), and [Explicit State and Ownership](#explicit-state-and-ownership).
 
+### Practice: make an effective default observable
+
+A local preview server needs a default port and a way to override it. Record which source supplied the effective port. Also decide what an explicitly empty override should do. In Python 3.11 or later, exercise the resolver with synthetic settings. The fixture only resolves configuration values.
+
+```python
+import argparse
+
+
+def preview_port(arguments, environment):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", default=argparse.SUPPRESS)
+    options = vars(parser.parse_args(arguments))
+
+    if "port" in options:
+        value, source = options["port"], "command line"
+    elif "REPORT_PORT" in environment:
+        value, source = environment["REPORT_PORT"], "environment"
+    else:
+        value, source = "8080", "default"
+
+    if not (value.isascii() and value.isdecimal() and len(value) <= 5):
+        raise ValueError(f"invalid port from {source}")
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"invalid port from {source}")
+    return port, source
+
+
+cases = (
+    ([], {}, (8080, "default")),
+    ([], {"REPORT_PORT": "8081"}, (8081, "environment")),
+    (["--port", "8082"], {"REPORT_PORT": "8081"}, (8082, "command line")),
+)
+for arguments, environment, expected in cases:
+    resolved = preview_port(arguments, environment)
+    assert resolved == expected
+    print(resolved)
+
+try:
+    preview_port([], {"REPORT_PORT": ""})
+except ValueError as error:
+    assert str(error) == "invalid port from environment"
+    print(error)
+else:
+    raise AssertionError("expected an explicit empty override to fail")
+```
+
+[Python's `argparse` documentation](https://docs.python.org/3.14/library/argparse.html#default) describes suppressing the attribute when the flag is absent. That lets the application tell omission from an explicit value. The observed provenance makes it easier to explain why the same launcher starts differently in two environments. In a real application, record source labels for sensitive settings and follow the [configuration and secrets chapter](../automation/72-configuration-secrets-logging-and-observability.md) when deciding which values may be logged.
+
 ## Using the patterns together
 
 A useful review sequence is:
@@ -529,6 +845,25 @@ A useful review sequence is:
 The sequence is not mandatory. It reveals dependencies between patterns. Automating before state and ownership are explicit scales ambiguity. Granting privilege before identity is established authorizes the wrong subject. Composing components before interfaces are stable spreads implementation detail. Adding configuration before a convention is tested distributes the design burden to every user.
 
 When a pattern conflicts with another, make the tradeoff explicit. A stable interface may preserve a poor convention temporarily while a migration proceeds. Failure containment may require rejecting work that composition could technically accept. Least privilege may add operational steps that automation must safely carry. The goal is not pattern purity; it is a system whose choices, boundaries, and consequences can be understood and defended.
+
+### Practice: review a proposed publication change
+
+A team wants to replace a manual report export with a scheduled job. Readers open the report through a stable link. The proposal updates that link as soon as the job creates a candidate file, then validates the report. The reporting team requires the last valid report to remain available when an export fails.
+
+Use [Stable Interfaces](#stable-interfaces) to state what a reader can rely on. Use [Explicit State and Ownership](#explicit-state-and-ownership) to identify who can publish and which candidate belongs to which run. Use [Failure Containment](#failure-containment) to decide what readers should see when generation stops partway through.
+
+For a tabletop review, start with published report `r17`. Have the fixture for `r18` expect two data rows, then pause after it writes the first. Try one run that continues to success and another that ends with the partial candidate. Follow the link as a reader at each step.
+
+| Evidence to collect | What would support approval |
+| --- | --- |
+| The exporter revision, visible report identifier, and validation result from a successful run | The stable link opens the validated two-row `r18` |
+| A read through the stable link while generation is paused | The prior validated `r17` still opens |
+| A failed validation followed by another run with the same invalid inputs | Both attempts record failure and leave the stable link on `r17` |
+| Reads through the stable link during the actual publication step | Each read opens a complete `r17` or a complete `r18` |
+
+Write one review decision using the requirement, the observed behavior, and the condition for approval. A decision for the proposal as written could require holding the candidate outside the reader path and changing the link after validation. The team still needs to test reads during that change using its publication mechanism.
+
+Use [Idempotency, State, Retries, and Recovery](../automation/74-idempotency-state-retries-and-recovery.md) to specify the repeat run. Use [Reproducing Failures and Building Minimal Cases](../observability/119-reproducing-failures-and-building-minimal-cases.md) to capture the smallest fixture that distinguishes a partially written candidate from a complete report. Include the publication owner and the exact observations in the review so another developer can repeat it.
 
 ## Appendix review checklist
 
