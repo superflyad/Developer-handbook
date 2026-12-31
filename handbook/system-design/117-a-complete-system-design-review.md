@@ -436,7 +436,7 @@ Each stage has an exit criterion, not merely a date.
 
 Atlas Tasks proposes a new search projection without changing the authoritative task database. Both indexers process the same authorized synthetic changes. Keep the existing index serving reads until the review decision. For each accepted task revision, probe both read paths and record whether that revision becomes visible within 60 seconds. Finalize the measurement window only after each included revision's deadline has elapsed.
 
-The rehearsal produces the following evidence. Each row covers the same 1,000 committed changes, including changes absent from one read path. The example allows 120 seconds before classifying a revision as still missing. Every probe checks visibility within the same tenant scope.
+The rehearsal produces the following evidence. The three revision counts account for the same 1,000 committed changes, including changes absent from one read path. The example allows 120 seconds before classifying a revision as still missing. Every probe checks visibility within the same tenant scope. The latency row summarizes the probe requests, including responses that arrive before the expected revision is visible.
 
 | Observation | Existing index | Shadow index |
 | --- | ---: | ---: |
