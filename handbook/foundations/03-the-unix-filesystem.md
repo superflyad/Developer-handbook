@@ -528,6 +528,34 @@ The first two names have the same inode number on this filesystem because both a
 
 After the rename, `renamed report` and `second name` still reach the same file. The symbolic link still exists, but resolving its stored path fails. That is why `test -L current` succeeds while `test -e current` fails. See [POSIX ln](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/ln.html) and [POSIX symlink](https://pubs.opengroup.org/onlinepubs/9799919799/functions/symlink.html).
 
+### Practice: test whether two case spellings name different files
+
+A checkout contains `Report.txt`. A tool refers to `report.txt`. Check what the directory permits before assuming the names can coexist or refer to one file. Use Python 3.11+ and keep both probes inside a temporary directory.
+
+```python
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    first = root / "Report.txt"
+    alternate = root / "report.txt"
+    first.write_bytes(b"original\n")
+
+    if alternate.exists():
+        assert os.path.samefile(first, alternate)
+        print("both spellings resolve to one file")
+    else:
+        with alternate.open("xb") as stream:
+            stream.write(b"second file\n")
+        assert not os.path.samefile(first, alternate)
+        assert first.read_bytes() != alternate.read_bytes()
+        print("both spellings coexist as distinct files")
+```
+
+Carry the observed directory behavior into file discovery, Git review, and packaging. Prefer names that remain distinct in the directories that must host the project. The test covers the fixture's filesystem and directory settings. Microsoft documents [per-directory case sensitivity on Windows](https://learn.microsoft.com/windows/wsl/case-sensitivity).
+
 ## Looking Ahead
 
 The filesystem explains how programs and data are named and found. Chapter 4 adds motion: how stored program files become running processes with memory, identity, open resources, and a lifecycle managed by the kernel.
