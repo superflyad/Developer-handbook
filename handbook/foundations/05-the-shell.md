@@ -134,7 +134,7 @@ When you enter:
 python3
 ```
 
-the shell must determine what `python3` means. It commonly checks shell functions, aliases, built-ins, and then executable files in directories listed by the `PATH` environment variable.
+the shell must determine what `python3` means. Bash expands eligible aliases while reading the command. When ordinary Bash then executes a simple command name, it checks shell functions and builtins before external executable lookup. An external command may use a remembered pathname or a search of the directories in `PATH`. See [Bash aliases](https://www.gnu.org/software/bash/manual/html_node/Aliases.html) and [command search and execution](https://www.gnu.org/software/bash/manual/html_node/Command-Search-and-Execution.html).
 
 A simplified `PATH` might contain:
 
@@ -142,7 +142,7 @@ A simplified `PATH` might contain:
 /usr/local/bin:/usr/bin:/bin
 ```
 
-The shell searches from left to right. The first match wins.
+When Bash searches `PATH`, it checks directories from left to right and uses the first matching executable.
 
 This explains several common problems:
 
@@ -513,14 +513,36 @@ A well-designed shell workflow converts repeated manual work into fast, consiste
 
 ## Practice
 
-On macOS, inspect the current shell:
+Use Bash to compare a shell function with a temporary executable of the same name. Predict which one each invocation will run.
+
+<!-- bash-exercise: shell-command-lookup -->
 
 ```bash
-echo "$SHELL"
-ps -p "$$"
+(
+  set -eu
+  practice=$(mktemp -d)
+  printf 'practice=%s\n' "$practice"
+  cat > "$practice/handbook_probe" <<'EOF'
+#!/bin/sh
+printf '%s\n' 'external executable'
+EOF
+  chmod u+x "$practice/handbook_probe"
+  export PATH="$practice${PATH:+:$PATH}"
+
+  handbook_probe() {
+    printf '%s\n' 'shell function'
+  }
+
+  type -a handbook_probe
+  test "$(handbook_probe)" = 'shell function'
+  test "$(command handbook_probe)" = 'external executable'
+
+  rm -- "$practice/handbook_probe"
+  rmdir -- "$practice"
+)
 ```
 
-The first command displays the configured shell path. The second inspects the running shell process. Compare the configured program with the process that is actually executing.
+`type -a` shows the function and the executable pathname. Calling the name directly runs the function. `command handbook_probe` skips the function, which makes Bash search for an executable in this example. The subshell confines the function and `PATH` change to the exercise. See [Bash builtins](https://www.gnu.org/software/bash/manual/html_node/Bash-Builtins.html).
 
 ## References
 
@@ -529,3 +551,6 @@ The first command displays the configured shell path. The second inspects the ru
 - [GNU Bash manual: Bash startup files](https://www.gnu.org/software/bash/manual/html_node/Bash-Startup-Files.html)
 - [zsh manual: startup files](https://zsh.sourceforge.io/Doc/Release/Files.html#Startup_002fShutdown-Files)
 - [zsh manual: parameter expansion](https://zsh.sourceforge.io/Doc/Release/Expansion.html#Parameter-Expansion)
+- [GNU Bash manual: aliases](https://www.gnu.org/software/bash/manual/html_node/Aliases.html)
+- [GNU Bash manual: command search and execution](https://www.gnu.org/software/bash/manual/html_node/Command-Search-and-Execution.html)
+- [GNU Bash manual: builtins](https://www.gnu.org/software/bash/manual/html_node/Bash-Builtins.html)
