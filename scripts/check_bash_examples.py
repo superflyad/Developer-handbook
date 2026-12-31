@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 EXERCISES = (
+    ("handbook/foundations/05-the-shell.md", "shell-command-lookup"),
     (
         "handbook/terminal/20-permissions-in-daily-work.md",
         "unix-directory-permissions",
