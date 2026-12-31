@@ -68,15 +68,20 @@ def link_target(destination: str) -> str:
     return destination.split(maxsplit=1)[0]
 
 
-def canonical_sources() -> list[Path]:
-    """Read publication order from SUMMARY.md and select book content."""
+def canonical_sources(summary_text: str | None = None) -> list[Path]:
+    """Select book content from the working or tagged table of contents."""
+    check_worktree = summary_text is None
+    if summary_text is None:
+        summary_text = SUMMARY.read_text(encoding="utf-8")
+
     sources: list[Path] = []
-    for match in SUMMARY_LINK.finditer(SUMMARY.read_text(encoding="utf-8")):
+    for match in SUMMARY_LINK.finditer(summary_text):
         destination = link_target(match.group("destination"))
         parsed = urlsplit(unquote(destination))
         if parsed.scheme or parsed.netloc or not parsed.path:
             continue
-        candidate = (ROOT / parsed.path).resolve()
+        candidate = ROOT / parsed.path
+        candidate = candidate.resolve() if check_worktree else Path(os.path.abspath(candidate))
         relative = candidate.relative_to(ROOT)
         if relative.as_posix() in {
             "PREFACE.md",
@@ -92,9 +97,10 @@ def canonical_sources() -> list[Path]:
         )
     if len(set(sources)) != len(sources):
         raise ValueError("publication source order contains duplicate files")
-    for source in sources:
-        if not source.is_file():
-            raise FileNotFoundError(f"publication source does not exist: {source}")
+    if check_worktree:
+        for source in sources:
+            if not source.is_file():
+                raise FileNotFoundError(f"publication source does not exist: {source}")
 
     chapter_numbers = [
         int(match.group("number"))
@@ -121,7 +127,7 @@ def git_value(*arguments: str) -> str:
         cwd=ROOT,
         check=True,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
     )
     return result.stdout.strip()
 

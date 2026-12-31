@@ -13,6 +13,7 @@ The central idea is:
 ```bash
 git remote -v
 git remote get-url origin
+git remote get-url --push origin
 ```
 
 Fetch and push URLs can differ. Before a consequential push, verify both the repository and branch destination. A developer can have multiple remotes, forks, mirrors, and read-only upstreams.
@@ -116,26 +117,52 @@ For a branch that must not create a merge commit or rewrite local history:
 git pull --ff-only
 ```
 
-This succeeds only when the local branch can fast-forward. When it refuses, inspect divergence and choose an integration policy deliberately. Do not rely on an unspecified `pull` default in a shared runbook.
+When the fetched branch is ahead in a straight line, this advances the local branch. When the local branch already contains the fetched tip, Git reports that it is up to date. If both sides have unique commits, the integration fails, although the fetch can still update the remote-tracking ref. Inspect both sides before choosing an integration policy.
 
-## 9. A local bare remote is enough to learn
+## 9. Observe server state, fetch, and integration
 
-In a disposable directory:
+Run this in Bash or Git Bash. The bare repository has no ordinary working tree and acts as a shared remote. Both clones stay in the temporary directory.
 
 ```bash
 practice=$(mktemp -d)
-git init -q --bare "$practice/remote.git"
+git init -q --bare -b main "$practice/remote.git"
 git clone -q "$practice/remote.git" "$practice/author"
 cd -- "$practice/author" || exit 1
-git config user.name 'Practice Author'
-git config user.email 'practice@example.invalid'
+git config --local user.name 'Practice Author'
+git config --local user.email 'practice@example.invalid'
+git config --local commit.gpgSign false
 printf '%s\n' 'hello' > README.md
 git add -- README.md
 git commit -qm 'Add greeting'
 git push -u origin HEAD:refs/heads/main
+git clone -q -b main "$practice/remote.git" "$practice/reader"
+
+printf '%s\n' 'second line' >> README.md
+git commit -qam 'Extend greeting'
+git push origin HEAD:refs/heads/main
 ```
 
-The bare repository has no ordinary checked-out working tree. It is a useful local stand-in for a shared remote. Since an empty bare repository's default `HEAD` may still name a different branch, explicitly select `main` when cloning again or set the bare repository's symbolic `HEAD` before relying on a default checkout.
+In the reader clone, compare the live remote ref with the local tracking ref, then fetch and inspect both local refs.
+
+```bash
+cd -- "$practice/reader" || exit 1
+git ls-remote origin refs/heads/main
+git rev-parse origin/main
+git fetch origin
+git log --oneline main..origin/main
+git status --short --branch
+cat README.md
+```
+
+The first two commands that print object IDs show different commits. After fetching, the log lists `Extend greeting`, status reports that `main` is behind by one, and `README.md` still contains only `hello`. The remote-tracking ref advanced while the local branch and working file stayed at the first snapshot.
+
+```bash
+git merge --ff-only origin/main
+git status --short --branch
+cat README.md
+```
+
+The explicit fast-forward applies the fetched snapshot. Status shows no ahead or behind count, and the file now has two lines.
 
 ## 10. Remote tags and deletions are separate choices
 
@@ -212,7 +239,7 @@ Intentional fetch–inspect–integrate–push loops prevent rejected pushes, ac
 
 ## Practical Observation
 
-Run the bare-remote fixture from Section 9. Clone a second working repository with `git clone -b main "$practice/remote.git" "$practice/reader"`. Make a new commit in `author` and push it. In `reader`, compare `git log main` and `git log origin/main` before and after `git fetch origin`. Explain what changed without using `git pull`.
+Predict the values of `main` and `origin/main` at each step in Section 9. Then make one more commit in the author clone and push it to the practice remote. From the reader clone, run `git pull --ff-only`. Confirm with `git rev-parse main origin/main` that both local refs end at the new commit.
 
 ## Looking Ahead
 
@@ -221,5 +248,6 @@ Once two histories diverge, a team must integrate them. Chapter 31 explains fast
 ## References
 
 - [Git fetch](https://git-scm.com/docs/git-fetch)
+- [Git remote ref listing](https://git-scm.com/docs/git-ls-remote)
 - [Git push](https://git-scm.com/docs/git-push)
 - [Git pull](https://git-scm.com/docs/git-pull)
