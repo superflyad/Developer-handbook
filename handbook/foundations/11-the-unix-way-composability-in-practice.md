@@ -581,13 +581,43 @@ For each stage, record:
 5. its exit-status meaning,
 6. whether it changes external state.
 
-Then change one input line to:
+Now try a valid CSV record that breaks the simpler delimiter contract. In a disposable directory, save this file as `status.csv`.
 
-```text
+```csv
+service,status
 api,"ERROR,RETRYING"
+web,OK
+api,OK
 ```
 
-Observe that the simple comma-field contract no longer represents the data correctly. Explain whether the right response is a more careful pipeline, a real CSV parser, or a different source format. A CSV parser must apply the format's quoting rules, not merely split at each comma ([Python `csv` documentation](https://docs.python.org/3/library/csv.html)).
+Run the old projection, `sed '1d' status.csv | cut -d, -f2`. It returns `"ERROR` as the first value and can still exit successfully. The quoted comma changed what the delimiter-only projection means.
+
+Replace the projection with the following Python 3 script saved as `project_status.py`. Preserve the existing downstream interface of one status per output line.
+
+```python
+import csv
+import sys
+
+with open(sys.argv[1], encoding="utf-8", newline="") as source:
+    rows = csv.reader(source, strict=True)
+    if next(rows, None) != ["service", "status"]:
+        raise SystemExit("Expected the service,status header")
+
+    for row in rows:
+        if len(row) != 2:
+            raise SystemExit("Expected two fields per record")
+        status = row[1]
+        if not status or "\r" in status or "\n" in status:
+            raise SystemExit("Expected a nonempty, single-line status")
+        print(status)
+```
+
+```bash
+python3 project_status.py status.csv > statuses.txt &&
+  sort statuses.txt | uniq -c | sort -nr
+```
+
+The reporting stages now count `ERROR,RETRYING` once and `OK` twice. The CSV reader preserves the comma because it reads a quoted field as a unit. The projection rejects a status containing a line break even though the CSV reader can parse it. That keeps the line-oriented output contract intact. The conditional runs the report only if the projection finishes successfully. See [Python csv](https://docs.python.org/3/library/csv.html).
 
 ## Part I Review
 
