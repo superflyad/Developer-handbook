@@ -476,6 +476,43 @@ EOF
 
 The three printed IDs identify the same child. The asynchronous launch creates a child with a new identity, and `exec` replaces its program image while keeping that identity. The replacement shell supplies exit status 7 when it exits, and the waiting shell collects it. The child's redirected standard output remains connected to `child.log` across the replacement. See [POSIX exec](https://pubs.opengroup.org/onlinepubs/9799919799/functions/exec.html) and [POSIX wait](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/wait.html).
 
+### Practice: identify the launching process from its child
+
+A wrapper and its child can run the same executable. Check which process instance produced a result and which live process launched it. Use Python 3.11 or later.
+
+```python
+import json
+import os
+import subprocess
+import sys
+
+parent = os.getpid()
+child_program = """
+import json
+import os
+import sys
+
+print(json.dumps({"self": os.getpid(), "parent": os.getppid(), "program": sys.executable}))
+"""
+child = subprocess.Popen(
+    [sys.executable, "-c", child_program], stdout=subprocess.PIPE, text=True,
+)
+try:
+    stdout, _ = child.communicate(timeout=10)
+except subprocess.TimeoutExpired:
+    child.kill()
+    child.communicate()
+    raise
+reported = json.loads(stdout)
+assert child.returncode == 0
+assert reported["self"] == child.pid and reported["self"] != parent
+assert reported["parent"] == parent
+print("launcher", parent, "observed child", reported["self"])
+print("reported parent", reported["parent"])
+```
+
+A process listing that shows two rows for the same program needs more evidence before you assign work or failure to either row. Record the relevant process IDs while the launcher is live. If the launcher can exit or the system can reuse identifiers, also record the start time and the observed relationship. See [Python's process ID APIs](https://docs.python.org/3.14/library/os.html#os.getppid).
+
 ## References
 
 - [Linux manual: `fork(2)`](https://man7.org/linux/man-pages/man2/fork.2.html)
