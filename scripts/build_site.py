@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -326,6 +327,24 @@ def write_agent_index(navigation: list[dict[str, object]]) -> None:
     (OUTPUT / "llms.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def write_build_revision() -> Path:
+    """Identify the checkout used to build the website."""
+    revision = None
+    if (ROOT / ".git").exists():
+        revision = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=ROOT,
+            text=True,
+        ).strip()
+
+    path = OUTPUT / "site-build.json"
+    path.write_text(
+        json.dumps({"source_revision": revision}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def build() -> None:
     navigation, sources = summary_navigation()
     prepare_sources(sources)
@@ -347,13 +366,15 @@ def build() -> None:
         check=True,
     )
     write_agent_index(navigation)
+    revision_record = write_build_revision()
     index = OUTPUT / "index.html"
     search = OUTPUT / "search" / "search_index.json"
     favicon = OUTPUT / "assets" / "favicon.svg"
     agent_index = OUTPUT / "llms.txt"
     robots = OUTPUT / "robots.txt"
     sitemap = OUTPUT / "sitemap.xml"
-    if not all(path.is_file() for path in (index, search, favicon, agent_index, robots, sitemap)):
+    required_files = (index, search, favicon, agent_index, robots, sitemap, revision_record)
+    if not all(path.is_file() for path in required_files):
         raise RuntimeError("website build did not produce its required files")
     print(
         f"Built searchable website from {len(sources) + len(COMMUNITY_PAGES) + 2} "

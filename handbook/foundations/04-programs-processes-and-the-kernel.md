@@ -440,9 +440,41 @@ It turns debugging into a sequence of questions: Which process exists? What stat
 
 ## Practical observation
 
-Open several applications on macOS and inspect Activity Monitor. Notice that one visible application may correspond to several processes.
+Trace the difference between starting a child process and changing what runs inside that child. Use a Unix shell on Linux or macOS. Predict whether the three printed process IDs will match.
 
-The interface shows applications. The operating system manages the process tree underneath.
+```bash
+(
+  set -eu
+  practice=$(mktemp -d)
+  printf 'practice=%s\n' "$practice"
+  cd -- "$practice"
+
+  cat > replacement.sh <<'EOF'
+printf 'after exec: %s\n' "$$"
+exit 7
+EOF
+
+  sh -c '
+    printf "before exec: %s\n" "$$"
+    exec sh ./replacement.sh
+  ' > child.log &
+  child_pid=$!
+
+  status=0
+  wait "$child_pid" || status=$?
+  printf 'waited for: %s\n' "$child_pid"
+  cat -- child.log
+  printf 'exit status: %s\n' "$status"
+
+  test "$(cat -- child.log)" = "$(printf 'before exec: %s\nafter exec: %s\n' "$child_pid" "$child_pid")"
+  test "$status" -eq 7
+  rm -- replacement.sh child.log
+  cd ..
+  rmdir -- "$practice"
+)
+```
+
+The three printed IDs identify the same child. The asynchronous launch creates a child with a new identity, and `exec` replaces its program image while keeping that identity. The replacement shell supplies exit status 7 when it exits, and the waiting shell collects it. The child's redirected standard output remains connected to `child.log` across the replacement. See [POSIX exec](https://pubs.opengroup.org/onlinepubs/9799919799/functions/exec.html) and [POSIX wait](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/wait.html).
 
 ## References
 
@@ -450,3 +482,5 @@ The interface shows applications. The operating system manages the process tree 
 - [Linux manual: `execve(2)`](https://man7.org/linux/man-pages/man2/execve.2.html)
 - [Linux manual: `wait(2)`](https://man7.org/linux/man-pages/man2/wait.2.html)
 - [GNU Bash manual: command execution environment](https://www.gnu.org/software/bash/manual/html_node/Command-Execution-Environment.html)
+- [POSIX exec](https://pubs.opengroup.org/onlinepubs/9799919799/functions/exec.html)
+- [POSIX wait](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/wait.html)
