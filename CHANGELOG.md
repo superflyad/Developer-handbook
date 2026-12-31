@@ -6,6 +6,23 @@ The project uses tagged editions for stable publication artifacts and records co
 
 ## [Unreleased]
 
+## [1.4.0]: 2026-12-31
+
+This checkpoint covers container delivery and AWS operations in Parts VII and VIII. The exercises trace a proposed change from artifact or configuration through the runtime behavior that users observe.
+
+### Added
+
+- Decision-based routes for building and operating containers and for investigating AWS workloads.
+- Hosted Docker and Buildx exercises for isolation, image timestamps, signals, storage, networking, Compose readiness, enforced resource limits, and workload privileges.
+- A live Kubernetes Service exercise that compares Pod execution with EndpointSlice readiness and a client request.
+- AWS exercises for matching route and policy evidence, checking applied quotas, diagnosing retries and partial batches, reading recoverable versions, and measuring recovery and release capacity.
+- Reproduced stale-plan rejection in Terraform and a stale conditional write in DynamoDB Local.
+
+### Changed
+
+- Updated the AWS egress comparison for regional NAT, clarified DynamoDB global consistency, and distinguished archival from a pull-ready ECR rollback image.
+- Added scoped audit records for all container and AWS chapters, with runtime or source evidence and the environments covered.
+
 ## [1.3.0]: 2026-12-31
 
 This checkpoint covers network diagnostics and reliable automation in Parts V and VI. It connects bounded observations to practical decisions about request paths, command behavior, recovery, and release evidence.
@@ -78,7 +95,8 @@ This checkpoint updates the Unix foundations and terminal practice in Parts I an
 - Reproducible combined Markdown, standalone HTML, EPUB, DOCX, and PDF publication formats.
 - Structural, link, Markdown, executable-example, and cross-book editorial validation.
 
-[Unreleased]: https://github.com/superflyad/Developer-handbook/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/superflyad/Developer-handbook/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.4.0
 [1.3.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.3.0
 [1.2.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.2.0
 [1.1.0]: https://github.com/superflyad/Developer-handbook/releases/tag/v1.1.0
