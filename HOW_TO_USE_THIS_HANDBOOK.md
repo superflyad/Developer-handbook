@@ -2,6 +2,19 @@
 
 This handbook should be read progressively, but it is also designed for later reference.
 
+## Choose a route across parts
+
+Follow a route when one task crosses the boundaries covered by different parts. Start with the first uncertain step and carry the evidence into the next chapter.
+
+| Work in progress | Establish the starting evidence | Carry it into the next decision | Bring back |
+| --- | --- | --- | --- |
+| A local change works on one machine | [Inspect the operating-system context](handbook/operating-systems/49-a-cross-platform-operating-system-investigation.md) | [Verify the proposed Git change](handbook/git/36-a-complete-git-change-lifecycle.md) | A failing and passing invocation, plus the revision and environment for each |
+| A local build needs to become a deployment | [Trace the CI delivery lifecycle](handbook/automation/77-a-complete-ci-cd-automation-lifecycle.md) | [Verify the container delivery handoff](handbook/containers/89-a-complete-container-delivery-workflow.md) | The tested source revision, produced image identity, and runtime observation |
+| A request fails through several services | [Locate the first unproven network boundary](handbook/networking/63-a-complete-network-troubleshooting-workflow.md) | [Follow the investigation across application layers](handbook/observability/129-a-complete-cross-layer-engineering-investigation.md) | One correlated request and an explicit observation or open question at each boundary |
+| A proposed design needs a recovery plan | [Name the recovery requirement and affected users](handbook/system-design/117-a-complete-system-design-review.md) | [Trace the infrastructure change and rollback conditions](handbook/aws/105-infrastructure-as-code-and-a-complete-aws-delivery-lifecycle.md) | A named owner, known-good configuration, and a test that distinguishes recovery from a successful deployment |
+
+Use the part introductions below for sequential study. For a task you can practice without infrastructure, use a local exercise in the linked chapter to make the first observation and record which later checks need a shared environment.
+
 ## During initial learning
 
 Work through chapters in order within each part. Later chapters assume the mental models established earlier. Do not rush to memorize commands before understanding the system they operate on.
@@ -13,6 +26,17 @@ For each chapter:
 3. Complete the practice section.
 4. Test the idea in real work.
 5. Record questions, failures, and better examples for future revisions.
+
+### Repeat a practice with one assumption changed
+
+After a practice works once, change one assumption. Write what you expect to observe and run the smallest safe check that could show you were wrong.
+
+1. Name the boundary the example tests. Identify the tool, the input it received, and where you can read the result.
+2. Save a baseline command and result from a disposable workspace.
+3. Change one input, state, or environment setting. Predict which observation should change and which should stay stable.
+4. Compare the result with your prediction. Write the first check you would run if the same symptom appeared in a different tool.
+
+For example, start with [Git's working tree and index](handbook/git/25-the-working-tree-index-and-head.md). Edit a tracked file in a practice repository, then stage that edit. Before staging, predict what `git diff` and `git diff --staged` will show. After staging, identify which comparison moved. The transferable check is to name both sides of a comparison before interpreting its output. Apply the same check to an environment diff when reading [a container delivery result](handbook/containers/89-a-complete-container-delivery-workflow.md).
 
 ## During daily engineering work
 
@@ -47,9 +71,30 @@ Use the [network troubleshooting workflow](handbook/networking/63-a-complete-net
 
 Use [Deciding What to Automate](handbook/automation/64-deciding-what-to-automate.md) to identify the inputs, outputs, and people who own the decision. Use [Idempotency, State, Retries, and Recovery](handbook/automation/74-idempotency-state-retries-and-recovery.md) to design for a rerun after interruption. Test a successful run, a repeated run, and a failure after one step has changed state.
 
+### Follow a change from commit to deployment
+
+Use this route when a change passed locally and the next question is whether the shared environment received the tested result.
+
+1. [Identify the reviewed snapshot](handbook/git/36-a-complete-git-change-lifecycle.md). Save the revision and the focused check that covers the behavior.
+2. [Read the build and release record](handbook/automation/77-a-complete-ci-cd-automation-lifecycle.md). Find the artifact identity and the check that tested that artifact. Record the target environment and any approval that applies to it.
+3. [Inspect the deployed workload](handbook/containers/89-a-complete-container-delivery-workflow.md). Match the expected artifact to what is running, then verify the user-visible behavior. Record the expected rollback target before interpreting a partial rollout.
+
+If any identities disagree, stop at the first mismatch. Record the expected value, observed value, where you found each one, and the team that owns the transition. That gives a reviewer a specific place to start.
+
 ### Evaluate a service design
 
 Start with [requirements and the system model](handbook/system-design/106-from-requirements-to-a-system-model.md). Use [the complete design review](handbook/system-design/117-a-complete-system-design-review.md) to check the proposed interfaces, data ownership, failure behavior, and operating responsibilities. Leave the review with a decision and the evidence that would lead you to revisit it.
+
+### Hand off an ongoing investigation
+
+Use the [incident response chapter](handbook/observability/127-incident-response-and-operational-coordination.md) to transfer response ownership and the [cross-layer investigation](handbook/observability/129-a-complete-cross-layer-engineering-investigation.md) to preserve the evidence. Give the incoming responder one record they can act on.
+
+- Name the affected operation and cohort, the time window in UTC, and the latest user-visible signal.
+- State what was changed, who owns any action still running, and the condition for the next mitigation or rollback.
+- Record the strongest observation, where it was made, and the hypothesis it supports.
+- Identify the largest remaining uncertainty and a check that would change the response. Ask the incoming owner to confirm that they have the next action.
+
+For example, if a rollback check passed for existing sessions and failures continue in new sessions, record the two cohorts separately. Include the observed revision and probe for the successful check. Assign a new-session check with an owner and a time for the result. Continue diagnosis from that open observation.
 
 ## With an AI assistant
 
