@@ -22,7 +22,7 @@ Start with the protocol: who owns the endpoint, how peers discover it, how messa
 
 ## 2. Pipes compose streams
 
-Anonymous pipes commonly connect related processes and shell pipelines. They provide a byte stream with a read end and write end. End-of-file becomes observable only when every relevant writer is closed; accidentally inherited write descriptors can therefore keep a reader waiting forever.
+Anonymous pipes commonly connect related processes and shell pipelines. They provide a byte stream with a read end and write end. A reader sees end-of-file after it drains the buffered bytes and every copy of the write end is closed. An accidentally inherited write descriptor can keep a reader waiting after the original producer exits.
 
 ```bash
 producer | consumer
@@ -148,7 +148,30 @@ It prevents deadlocks, unbounded queues, stale endpoints, and protocol rewrites 
 
 ## Practical Observation
 
-Run a harmless pipeline that produces several lines and a consumer that counts them. Identify who owns each pipe end, when EOF occurs, and where backpressure would appear if the consumer slowed. Use built-in tools only; do not create globally accessible named IPC endpoints.
+Run this with Python 3.12 or later. It keeps a second copy of an anonymous pipe's write end open to model the effect of an inherited descriptor. Predict whether draining the two records will produce EOF.
+
+```python
+import os
+
+read_end, write_end = os.pipe()
+with (
+    os.fdopen(read_end, "rb", buffering=0) as reader,
+    os.fdopen(write_end, "wb", buffering=0) as writer,
+):
+    with os.fdopen(os.dup(writer.fileno()), "wb", buffering=0):
+        writer.write(b"alpha\nbeta\n")
+        writer.close()
+        os.set_blocking(reader.fileno(), False)
+        try:
+            while chunk := os.read(reader.fileno(), 4):
+                print(repr(chunk))
+        except BlockingIOError:
+            print("No bytes ready. A writer is still open.")
+
+    print("Read after final writer closed:", os.read(reader.fileno(), 4))
+```
+
+The reads are capped at four bytes, so neither line fits in one read. A consumer would need to collect bytes through the newline before treating them as a record. After the pipe drains, the nonblocking read raises `BlockingIOError` while the duplicate writer remains open. Leaving the inner block closes that writer. The next read returns `b''` to report EOF.
 
 ## Looking Ahead
 
@@ -160,3 +183,5 @@ Processes that must survive logouts and restart consistently need more than IPC 
 - [Linux `unix(7)`](https://man7.org/linux/man-pages/man7/unix.7.html)
 - [Linux POSIX shared memory overview](https://man7.org/linux/man-pages/man7/shm_overview.7.html)
 - [Microsoft: Interprocess Communications](https://learn.microsoft.com/en-us/windows/win32/ipc/interprocess-communications)
+- [Microsoft: Anonymous Pipe Operations](https://learn.microsoft.com/en-us/windows/win32/ipc/anonymous-pipe-operations)
+- [Python: Nonblocking descriptors with `os.set_blocking`](https://docs.python.org/3/library/os.html#os.set_blocking)
