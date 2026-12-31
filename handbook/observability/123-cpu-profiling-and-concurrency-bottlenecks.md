@@ -241,6 +241,66 @@ Bound queues and make overload visible. An unbounded pool or queue converts a ca
 
 Use separate pools or concurrency limits for workloads with different priority and blocking behavior when shared capacity would cause head-of-line blocking.
 
+### Practice: time the work before the worker starts
+
+A short background calculation looks slow to its caller. A profile of the calculation starts only when a worker picks it up. Predict how much time that profile can explain when the only worker is busy with an older task.
+
+Run this Python 3 fixture. It warms a one-worker executor, measures an idle submission, and holds the only worker while submitting an identical calculation. An event makes the queue state explicit.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from time import perf_counter_ns
+
+
+def measured_calculation():
+    start = perf_counter_ns()
+    result = sum(range(100_000))
+    return start, perf_counter_ns(), result
+
+
+def block_worker(entered, release):
+    entered.set()
+    if not release.wait(timeout=3):
+        raise TimeoutError("Fixture did not release the worker")
+
+
+def phases(submitted, result):
+    started, finished, value = result
+    return started - submitted, finished - started, value
+
+
+entered = Event()
+release = Event()
+hold_interval = Event()
+with ThreadPoolExecutor(max_workers=1) as pool:
+    pool.submit(measured_calculation).result(timeout=2)  # Warm the worker.
+    idle_submission = perf_counter_ns()
+    idle = phases(idle_submission, pool.submit(measured_calculation).result(timeout=2))
+
+    blocked = pool.submit(block_worker, entered, release)
+    try:
+        assert entered.wait(timeout=2)
+        busy_submission = perf_counter_ns()
+        queued = pool.submit(measured_calculation)
+        assert not queued.running()
+        hold_interval.wait(timeout=0.1)
+        released_at = perf_counter_ns()
+    finally:
+        release.set()
+    blocked.result(timeout=2)
+    busy = phases(busy_submission, queued.result(timeout=2))
+
+assert idle[2] == busy[2]
+assert busy[0] >= released_at - busy_submission
+for label, (wait, service, _) in [("idle", idle), ("busy", busy)]:
+    print(f"{label}: queue {wait / 1e6:.2f} ms, service {service / 1e6:.2f} ms")
+```
+
+The busy request waits behind the older task before execution starts. The body profile covers service time and misses the controlled queue delay. Exact timings vary, but the gate guarantees that the queued work starts only after the release stamp. In a running service, record the submission and start times in the same monotonic clock domain. Pair queue age with rejected, canceled, and completed counts so requests that never start remain visible.
+
+[Python's executor documentation](https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.ThreadPoolExecutor) defines worker limits and pending futures. Chapter 114 covers deadline and admission choices when pending work cannot finish usefully.
+
 ## 15. Understand parallel speedup limits
 
 If fraction `s` of work is inherently serial and the rest parallelizes perfectly across `n` workers, the ideal speedup is bounded by:
