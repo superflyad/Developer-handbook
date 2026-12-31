@@ -339,6 +339,9 @@ def fetch_json(
     maximum_bytes: int,
     allowed_schemes: Set[str] = frozenset({"https"}),
 ) -> object:
+    if maximum_bytes < 1:
+        raise ValueError("maximum_bytes must be positive")
+
     parts = urlsplit(url)
     if parts.scheme.casefold() not in allowed_schemes or not parts.hostname:
         raise BoundaryError("URL scheme or host is not allowed")
@@ -361,7 +364,10 @@ def fetch_json(
                 raise BoundaryError("response is not application/json")
             data = response.read(maximum_bytes + 1)
     except HTTPError as exc:
+        exc.close()
         raise BoundaryError(f"HTTP status {exc.code}") from exc
+    except TimeoutError as exc:
+        raise BoundaryError("HTTP operation timed out") from exc
     except URLError as exc:
         raise BoundaryError(f"HTTP transport failed: {exc.reason}") from exc
 
@@ -372,7 +378,7 @@ def fetch_json(
 
 The subprocess helper checks captured length only after `run` has buffered it; this is an acceptance limit, not a memory-safety bound. Use streaming `Popen` logic or file redirection when the child is not trusted to remain small.
 
-The HTTP helper is deliberately unauthenticated. An authenticated client should build an opener whose redirect and credential policy is specific to its protocol, and it should validate the response schema after parsing.
+The HTTP helper is deliberately unauthenticated. Its timeout applies to blocking operations such as connection and reads. A deadline for the complete fetch requires separate elapsed-time accounting. An authenticated client needs explicit redirect and credential policy, and callers should validate the response schema after parsing.
 
 ## 16. Test both boundaries locally
 
@@ -441,7 +447,37 @@ It prevents shell injection, hangs, silent status loss, memory surprises, leaked
 
 ## Practical Observation
 
-Place the example module in a disposable directory and build the loopback tests listed above. Record which failures occur before launch, after process status, during HTTP transport, at HTTP status, and during representation validation. Verify that timeout and redirect diagnostics contain no sensitive request data, then delete the directory.
+Save the module as `external_boundary.py` in a disposable directory. First run this code with the same Python interpreter as the module:
+
+```python
+import sys
+
+from external_boundary import run_json_program
+
+result = run_json_program(
+    [sys.executable, "-c", 'print(\'{"state":"ready"}\')'],
+    timeout_seconds=5,
+    maximum_captured_bytes=1024,
+)
+print(result)
+```
+
+Expect a dictionary with `state` set to `ready`. Replace the child code with `raise SystemExit(7)` and expect a `BoundaryError` reporting status 7. Replace it with `import time; time.sleep(5)` and set a shorter timeout to observe the timeout category.
+
+For HTTP, create another disposable directory containing only `ready.json` with `{"state":"ready"}`. In that directory, run `python -m http.server 8000 --bind 127.0.0.1`. In a separate terminal with the module available, call:
+
+```python
+from external_boundary import fetch_json
+
+print(fetch_json(
+    "http://127.0.0.1:8000/ready.json",
+    timeout_seconds=5,
+    maximum_bytes=1024,
+    allowed_schemes={"http"},
+))
+```
+
+Change the path to `/missing.json` to observe HTTP status 404. Restore `/ready.json` with `maximum_bytes=1` to observe the response-size rejection. These outcomes occur at different boundaries even though the caller receives the same exception class. Stop the loopback server when finished.
 
 ## Looking Ahead
 
