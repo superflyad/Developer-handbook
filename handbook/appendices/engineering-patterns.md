@@ -374,6 +374,19 @@ Automate a decision only when the decision rule is stable and observable. Keep h
 
 [Explicit State and Ownership](#explicit-state-and-ownership), [Least Privilege](#least-privilege), and [Failure Containment](#failure-containment).
 
+### Practice: estimate recurring savings after exceptions
+
+A team spends five minutes per report on 20 reports each week. It proposes a job that leaves one minute of review per report and takes 25 minutes of weekly maintenance. Each exception adds 12 minutes for investigation and completion. The initial build takes 90 minutes.
+
+| Observed exception rate | Weekly automated work | Weekly difference from 100 minutes of manual work |
+| --- | ---: | ---: |
+| 2 exceptions | 20 + 25 + 24 = 69 minutes | 31 minutes saved |
+| 6 exceptions | 20 + 25 + 72 = 117 minutes | 17 minutes added |
+
+At two exceptions per week the initial build costs about three weeks of savings. At five exceptions the job takes 105 minutes. Before making it the default, define who completes exceptions and what qualifies as one. Trial it on the same mix of inputs as the manual work. Track end-to-end minutes and the exception count by cause.
+
+Use [Deciding What to Automate](../automation/64-deciding-what-to-automate.md) to identify a narrower part of the task to keep automated if exceptions dominate. Use the [post-incident learning chapter](../observability/128-post-incident-learning-and-continuous-improvement.md) to assign the decision and a date to recheck the evidence.
+
 ## Explicit State and Ownership
 
 ### Intent
