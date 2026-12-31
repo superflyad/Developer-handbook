@@ -296,6 +296,19 @@ An Auto Scaling instance refresh can replace instances using a new desired confi
 
 Rollback must refer to a known prior AMI and launch-template version. If schema or external state changed incompatibly, reverting compute alone may not restore service.
 
+### Practice: check whether an instance refresh can roll back
+
+A numbered launch template can still refer to a Systems Manager parameter that resolves to an AMI at launch. Record both the configured image reference and the AMI ID it resolves to. `DescribeLaunchTemplateVersions` can return the resolved AMI when `ResolveAlias` is enabled. The resolved value is a time-specific observation. [EC2 launch template AMI parameters](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/create-launch-template.html) · [DescribeLaunchTemplateVersions](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeLaunchTemplateVersions.html).
+
+| Proposed refresh | Rollback evidence to request |
+| --- | --- |
+| A previous numbered template pins an AMI ID, and the refresh specifies a desired configuration. | Check the last saved group configuration, the old AMI's launchability in the Region, and whether a restored instance passes application checks. The refresh can be eligible for rollback even if the old configuration would now fail. |
+| The previous configuration selects `$Latest` or `$Default`. | The built-in rollback needs a numbered previous version. Locate the real last known good configuration before proceeding under a separate reviewed recovery plan. |
+| The previous numbered template uses a Systems Manager AMI alias. | Built-in rollback does not support this previous template. A resolved AMI in today's inventory does not turn the stored alias into a pinned AMI ID. Establish and rehearse the actual recovery mechanism. |
+| The launch template is pinned, but the refresh request omitted the desired configuration. | The refresh is missing a required input for built-in rollback. Review the start request, rather than inferring support from the template alone. |
+
+[EC2 Auto Scaling instance refresh rollback considerations](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-rollback.html). In the rollback rehearsal, retain the old and new image identities, the observed replacement instance, and a successful application request. These establish what recovered after the workflow reported its state.
+
 ## 22. Keep state outside replaceable instances
 
 Externalize:
