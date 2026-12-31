@@ -459,6 +459,46 @@ Test code can contain defects, obscure intent, and consume significant runtime. 
 
 Occasionally demonstrate that a test catches its target defect by introducing a temporary mutation locally. A test that never fails under a plausible defect may be ceremonial rather than evidential.
 
+### Practice: establish the failing case before editing
+
+You have a report that a configured limit of zero becomes the default retry count. The contract allows a nonnegative integer. An omitted or null value uses the default. Before changing the function, save this Python 3.11+ fixture as `test_retry_limit.py` in a disposable folder.
+
+```python
+import json
+import unittest
+
+
+def retry_limit(payload):
+    selected = json.loads(payload).get("retry_limit")
+    if selected is not None and (type(selected) is not int or selected < 0):
+        raise ValueError("retry_limit must be a nonnegative integer")
+    return selected or 3
+
+
+class RetryLimitTests(unittest.TestCase):
+    def test_omitted_uses_default(self):
+        self.assertEqual(retry_limit("{}"), 3)
+
+    def test_null_uses_default(self):
+        self.assertEqual(retry_limit('{"retry_limit": null}'), 3)
+
+    def test_false_is_invalid(self):
+        with self.assertRaises(ValueError):
+            retry_limit('{"retry_limit": false}')
+
+    def test_positive_limit_is_used(self):
+        self.assertEqual(retry_limit('{"retry_limit": 2}'), 2)
+
+    def test_zero_disables_retries(self):
+        self.assertEqual(retry_limit('{"retry_limit": 0}'), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
+```
+
+Run `python -m unittest -v test_retry_limit` from the fixture folder. Record the actual and expected values in the single failing test. [Python defines integer zero as false in Boolean expressions](https://docs.python.org/3.14/library/stdtypes.html#truth-value-testing). Change the return line to `return 3 if selected is None else selected` and rerun the same command. The formerly failing case should now pass along with the other four. Use the [Git review handoff](../git/34-pull-requests-review-and-merge-policy.md) to preserve the observed behavior, proposed contract, and check result for the revision a teammate will review.
+
 ## Common Misconceptions
 
 - “All tests should be unit tests.” Unit tests cannot prove compatibility with a real boundary.
