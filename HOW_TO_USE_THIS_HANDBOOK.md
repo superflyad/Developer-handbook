@@ -55,7 +55,18 @@ Start with [requirements and the system model](handbook/system-design/106-from-r
 
 Give the assistant a link to the relevant chapter or the [machine-readable chapter index](https://superflyad.github.io/Developer-handbook/llms.txt). Ask for a recap before a deeper explanation, then use the chapter's example or practice section to test your understanding. The Markdown chapter remains the source of truth; an answer produced by an assistant is a reading aid.
 
-For example:
+### Ask for a counterexample you can run
+
+Write down what you expect a command to receive or produce. Give the assistant the chapter section you used and ask for one changed input that could make your prediction fail. Keep the rest of the setup fixed.
+
+1. Ask for the exact passage behind the proposed change and the output that would distinguish the two explanations.
+2. Run the original fixture first. Check that you observed its expected result on your own tool version.
+3. Change the single input, repeat the same observation, and record the outcome with the runtime and manuscript revision.
+4. Check which rule the result supports. If the outcome is still ambiguous, decide what to measure before asking for an explanation.
+
+For [the bracketed filename practice](handbook/terminal/14-safe-file-and-directory-operations.md#practice-observe-how-a-bracketed-filename-is-selected), predict which record the literal filename should return. Use the fixture's paired names to test how interpretation changes when the same characters are used as a pattern. Compare the selected file and its contents. The assistant can help articulate the prediction, and the two distinct records give you evidence for checking it.
+
+When you need a recap before making the prediction, start here.
 
 ```text
 Read this handbook chapter as your source. Summarize its central model in one
@@ -66,17 +77,6 @@ chapter does not establish. Then give me one scenario to reason through.
 ```
 
 Check the cited passage when an answer affects a production change, security boundary, data recovery plan, or cost decision. Follow the chapter's primary references for behavior that may have changed since publication. If the answer cannot identify supporting text, treat the claim as unverified and report the gap through the chapter's edit link.
-
-## Ask for a counterexample you can run
-
-Write down what you expect a command to receive or produce. Give the assistant the chapter section you used and ask for one changed input that could make your prediction fail. Keep the rest of the setup fixed.
-
-1. Ask for the exact passage behind the proposed change and the output that would distinguish the two explanations.
-2. Run the original fixture first. Check that you observed its expected result on your own tool version.
-3. Change the single input, repeat the same observation, and record the outcome with the runtime and manuscript revision.
-4. Check which rule the result supports. If the outcome is still ambiguous, decide what to measure before asking for an explanation.
-
-For [the bracketed filename practice](handbook/terminal/14-safe-file-and-directory-operations.md#practice-observe-how-a-bracketed-filename-is-selected), predict which record the literal filename should return. Use the fixture's paired names to test how interpretation changes when the same characters are used as a pattern. Compare the selected file and its contents. The assistant can help articulate the prediction, and the two distinct records give you evidence for checking it.
 
 ## Content workflow
 
