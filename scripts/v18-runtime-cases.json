@@ -1,0 +1,117 @@
+[
+  [
+    "native-byte-redirection",
+    "handbook/foundations/08-standard-input-standard-output-and-standard-error.md",
+    "### Practice: preserve native output bytes through redirection"
+  ],
+  [
+    "native-exit-record",
+    "handbook/terminal/12-command-line-grammar-and-getting-help.md",
+    "### Practice: save the status from the command you are investigating"
+  ],
+  [
+    "empty-child-environment",
+    "handbook/foundations/10-environment-variables.md",
+    "### Practice: compare child environment values in Bash and PowerShell"
+  ],
+  [
+    "windows-path-grammar",
+    "handbook/terminal/13-navigation-and-path-resolution.md",
+    "### Practice: inspect path grammar before resolving a name"
+  ],
+  [
+    "literal-bracket-path",
+    "handbook/terminal/14-safe-file-and-directory-operations.md",
+    "### Practice: observe how a bracketed filename is selected"
+  ],
+  [
+    "bom-header",
+    "handbook/terminal/17-reading-and-transforming-text.md",
+    "### Practice: explain a visible header with a different field name"
+  ],
+  [
+    "native-argument-vector",
+    "handbook/terminal/18-quoting-expansion-and-redirection-in-practice.md",
+    "### Practice: verify an argument vector in each shell"
+  ],
+  [
+    "text-search-case",
+    "handbook/terminal/16-searching-text-and-working-with-regular-expressions.md",
+    "### Practice: compare search case and empty-result behavior"
+  ],
+  [
+    "resolve-shadowed-command",
+    "handbook/foundations/05-the-shell.md",
+    "### Practice: identify which implementation a name resolves to"
+  ],
+  [
+    "observe-tty-stream-handles",
+    "handbook/foundations/06-terminal-emulators-the-window-into-unix.md",
+    "### Practice: measure terminal attachment before comparing output"
+  ],
+  [
+    "termination-status-portable",
+    "handbook/terminal/19-processes-jobs-and-signals.md",
+    "### Practice: inspect the result of terminating a child"
+  ],
+  [
+    "portable-readonly-flag",
+    "handbook/terminal/20-permissions-in-daily-work.md",
+    "### Practice: inspect a read-only mode change on a disposable file"
+  ],
+  [
+    "parent-contains-path",
+    "handbook/foundations/03-the-unix-filesystem.md",
+    "### Practice: distinguish a path prefix from directory ancestry"
+  ],
+  [
+    "startup-inherited-value",
+    "handbook/terminal/22-shell-startup-configuration-and-path.md",
+    "### Practice: compare an inherited setting with a startup override"
+  ],
+  [
+    "hidden-listing-selection",
+    "handbook/terminal/15-finding-files-and-inspecting-metadata.md",
+    "### Practice: record the inclusion rule for a file inventory"
+  ],
+  [
+    "metadata-not-byte-equality",
+    "handbook/operating-systems/40-metadata-timestamps-attributes-and-extended-data.md",
+    "### Practice: verify contents after comparing timestamps and size"
+  ],
+  [
+    "flush-then-read",
+    "handbook/operating-systems/41-space-allocation-caching-and-durability.md",
+    "### Practice: observe visibility before and after a buffer flush"
+  ],
+  [
+    "project-structured-pipe-data",
+    "handbook/foundations/09-pipes-composing-small-tools.md",
+    "### Practice: pass a defined record across the native boundary"
+  ],
+  [
+    "check-install-target",
+    "handbook/terminal/21-installing-and-managing-software.md",
+    "### Practice: identify the environment that owns pip"
+  ],
+  [
+    "identify-live-parent",
+    "handbook/foundations/04-programs-processes-and-the-kernel.md",
+    "### Practice: identify the launching process from its child"
+  ],
+  [
+    "case-distinct-names",
+    "handbook/foundations/03-the-unix-filesystem.md",
+    "### Practice: test whether two case spellings name different files"
+  ],
+  [
+    "shell-script-line-endings",
+    "handbook/terminal/22-shell-startup-configuration-and-path.md",
+    "### Practice: compare LF and CRLF on the actual script runner"
+  ],
+  [
+    "cross-shell-file-publish",
+    "handbook/terminal/23-building-an-efficient-command-line-workflow.md",
+    "### Practice: check the same report from two shell entry points"
+  ]
+]
