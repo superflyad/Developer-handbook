@@ -51,6 +51,17 @@ Use [Deciding What to Automate](handbook/automation/64-deciding-what-to-automate
 
 Start with [requirements and the system model](handbook/system-design/106-from-requirements-to-a-system-model.md). Use [the complete design review](handbook/system-design/117-a-complete-system-design-review.md) to check the proposed interfaces, data ownership, failure behavior, and operating responsibilities. Leave the review with a decision and the evidence that would lead you to revisit it.
 
+### Hand off an ongoing investigation
+
+Use the [incident response chapter](handbook/observability/127-incident-response-and-operational-coordination.md) to transfer response ownership and the [cross-layer investigation](handbook/observability/129-a-complete-cross-layer-engineering-investigation.md) to preserve the evidence. Give the incoming responder one record they can act on.
+
+- Name the affected operation and cohort, the time window in UTC, and the latest user-visible signal.
+- State what was changed, who owns any action still running, and the condition for the next mitigation or rollback.
+- Record the strongest observation, where it was made, and the hypothesis it supports.
+- Identify the largest remaining uncertainty and a check that would change the response. Ask the incoming owner to confirm that they have the next action.
+
+For example, if a rollback check passed for existing sessions and failures continue in new sessions, record the two cohorts separately. Include the observed revision and probe for the successful check. Assign a new-session check with an owner and a time for the result. Continue diagnosis from that open observation.
+
 ## With an AI assistant
 
 Give the assistant a link to the relevant chapter or the [machine-readable chapter index](https://superflyad.github.io/Developer-handbook/llms.txt). Ask for a recap before a deeper explanation, then use the chapter's example or practice section to test your understanding. The Markdown chapter remains the source of truth; an answer produced by an assistant is a reading aid.
