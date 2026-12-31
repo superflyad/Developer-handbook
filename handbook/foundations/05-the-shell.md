@@ -544,6 +544,33 @@ EOF
 
 `type -a` shows the function and the executable pathname. Calling the name directly runs the function. `command handbook_probe` skips the function, which makes Bash search for an executable in this example. The subshell confines the function and `PATH` change to the exercise. See [Bash builtins](https://www.gnu.org/software/bash/manual/html_node/Bash-Builtins.html).
 
+### Practice: identify which implementation a name resolves to
+
+A command name can resolve to a shell function even when an executable with the same name is installed. Use a fresh process and a temporary function to observe what the shell will run.
+
+Run this Bash example in its subshell.
+
+```bash
+(
+  python() { printf 'fixture function\n'; }
+  type -t python
+  python
+  command python -c 'print("native executable")'
+)
+```
+
+Run this PowerShell example in a fresh process without a profile so the function is limited to that process.
+
+```powershell
+function python { 'fixture function' }
+(Get-Command python).CommandType
+python
+$native = Get-Command python -CommandType Application | Select-Object -First 1
+& $native.Source -c 'print("native executable")'
+```
+
+The Bash example identifies a `function`. The PowerShell example identifies a `Function`. Both then print `fixture function` and `native executable`. [The Bash manual describes `command` and `type`](https://www.gnu.org/software/bash/manual/html_node/Bash-Builtins.html), and [PowerShell documents command precedence](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_command_precedence). When a command acts differently in a script and an interactive shell, record both resolved implementations before comparing their arguments.
+
 ## References
 
 - [GNU Bash manual: shell execution environment](https://www.gnu.org/software/bash/manual/html_node/Command-Execution-Environment.html)
