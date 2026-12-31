@@ -330,6 +330,83 @@ It prevents environment drift, wrong-interpreter installs, source-tree-only succ
 
 Create the minimal project in a disposable directory. Record the base interpreter, create two independent virtual environments, and compare `sys.executable`, `sys.prefix`, and installed metadata. Test editable execution in the first and wheel-only execution outside the source tree in the second. Delete both environments and prove they can be recreated from committed inputs.
 
+### Practice: reproduce package data missing from the wheel
+
+A file exists under the source package, but a user reports it missing after installing your wheel. Reproduce the report from the built artifact. Use Python 3.11+ with [build 1.6.1](https://build.pypa.io/en/latest/) installed in a disposable virtual environment. The two wheel builds download the declared setuptools version. The consumer installation uses just the local wheels.
+
+```python
+import os
+import subprocess
+import sys
+import venv
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+PROJECT = """
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "report-rules-practice"
+version = "0.1.0"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["src"]
+"""
+PACKAGE_DATA = """
+[tool.setuptools.package-data]
+report_rules = ["policy.json"]
+"""
+PROBE = """
+import json
+from importlib.resources import files
+
+policy = files("report_rules").joinpath("policy.json")
+print(json.loads(policy.read_text(encoding="utf-8"))["retained"])
+"""
+
+
+def run(args, *, cwd, check=True):
+    return subprocess.run(
+        args, cwd=cwd, capture_output=True, text=True, timeout=90, check=check,
+    )
+
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    project = root / "project"
+    package = project / "src" / "report_rules"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "policy.json").write_text('{"retained": 14}', encoding="utf-8")
+    config = project / "pyproject.toml"
+
+    consumer = root / "consumer"
+    venv.EnvBuilder(with_pip=True).create(consumer)
+    interpreter = consumer / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+    for name, additions in (("missing", ""), ("included", PACKAGE_DATA)):
+        config.write_text(PROJECT + additions, encoding="utf-8")
+        output = root / name
+        run([sys.executable, "-m", "build", "--wheel", "--outdir", str(output)], cwd=project)
+        wheel, = output.glob("*.whl")
+        run([str(interpreter), "-m", "pip", "install", "--no-index", "--no-deps",
+             "--force-reinstall", str(wheel)], cwd=root)
+        probe = run([str(interpreter), "-I", "-c", PROBE], cwd=root, check=False)
+        if name == "missing":
+            assert probe.returncode and "FileNotFoundError" in probe.stderr
+            print("first wheel installed, policy missing")
+        else:
+            assert probe.returncode == 0 and probe.stdout.strip() == "14"
+            print("rebuilt wheel loaded the policy")
+```
+
+[Setuptools documents package data declarations](https://setuptools.pypa.io/en/latest/userguide/datafiles.html#package-data). The [resource reader](https://docs.python.org/3.14/library/importlib.resources.html#importlib.resources.files) accesses the installed package. The source file is present during both builds. The evidence that changes is what an installed consumer can read. In [CI](77-a-complete-ci-cd-automation-lifecycle.md), run a comparable check against the wheel you plan to distribute and preserve that wheel's identity with the test result.
+
 ## Looking Ahead
 
 Reproducible code still needs predictable runtime inputs and controlled evidence. Chapter 72 defines configuration precedence, secret references, validation, structured logs, correlation identifiers, batch metrics, redaction, and dry-run reporting.
