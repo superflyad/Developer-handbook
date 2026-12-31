@@ -111,6 +111,47 @@ Clock synchronization reduces error but does not produce perfect global order. F
 
 When timestamps come from a user device or external system, record source and confidence rather than presenting them as authoritative server time.
 
+### Practice: rebuild an incident window after late logs arrive
+
+An operator investigates task-update failures between 14:05 and 14:06 UTC. The incident timeline groups failures by source occurrence time. The evidence available at a given moment depends on when the collector observed each record. Model both questions with this Python 3.11 or later fixture. Predict which records enter the incident window before and after the delayed batch.
+
+```python
+from datetime import datetime
+
+records = [
+    ("a", "2026-11-01T14:05:01Z", "2026-11-01T14:05:02Z"),
+    ("b", "2026-11-01T14:05:59Z", "2026-11-01T14:06:12Z"),
+    ("c", "2026-11-01T14:06:00Z", "2026-11-01T14:06:01Z"),
+    ("d", None, "2026-11-01T14:05:18Z"),
+]
+start = datetime.fromisoformat("2026-11-01T14:05:00Z")
+end = datetime.fromisoformat("2026-11-01T14:06:00Z")
+
+
+def incident_snapshot(observed_through):
+    events_in_window = []
+    missing_occurrence_time = []
+    for event_id, source_time, collector_time in records:
+        if datetime.fromisoformat(collector_time) > observed_through:
+            continue
+        if source_time is None:
+            missing_occurrence_time.append(event_id)
+        elif start <= datetime.fromisoformat(source_time) < end:
+            events_in_window.append(event_id)
+    return events_in_window, missing_occurrence_time
+
+
+initial = incident_snapshot(datetime.fromisoformat("2026-11-01T14:06:00Z"))
+revised = incident_snapshot(datetime.fromisoformat("2026-11-01T14:06:15Z"))
+assert initial == (["a"], ["d"])
+assert revised == (["a", "b"], ["d"])
+print(f"known incident events initially: {initial[0]}, revised: {revised[0]}")
+```
+
+Record `b` belongs to the incident minute even though it reached the collector later. Record `c` falls at the start of the next minute and stays out. Keep record `d` visible as uncertainty because its observation time alone does not establish when it occurred. In a real backend, storage availability can lag collector observation as well. When handoff or review depends on completeness, record the query's time field, evidence cutoff, known collection gaps, and any revision after late arrivals.
+
+[OpenTelemetry's log data model](https://opentelemetry.io/docs/specs/otel/logs/data-model/) distinguishes `Timestamp` from `ObservedTimestamp`. It recommends using the observed time as a fallback when converting to a single-timestamp format and the source time is unavailable. Preserve the timestamp basis where the investigation depends on it. Subtracting the two times can include clock offset as well as collection delay.
+
 ## 6. Define severity as operational meaning
 
 Severity should be consistent enough that filtering has meaning:
