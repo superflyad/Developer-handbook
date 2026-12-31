@@ -89,7 +89,7 @@ Deleting a link-like object must target the link itself, not recursively travers
 
 A release layout can prepare versioned directories and then change a `current` symlink to select one. That makes namespace switching fast, but only if applications reopen the path and all required content changes together. Processes with open handles remain attached to old objects.
 
-Hard links can avoid duplicate file data in a local store, but modifying one name in place modifies every alias. Applications that write by creating a new temporary file and renaming it over one path can break the hard-link relationship for that path. Verify the actual update strategy.
+Hard links can avoid duplicate file data in a local store. An in-place write through one name changes the object that all its hard links reach. An application that creates a new file and renames it over one of those paths rebinds that name to the new object. Other hard links continue to reach the earlier object. A symbolic link that stores the replaced pathname resolves to the new object on the next open.
 
 Archives, source-control systems, copy tools, containers, and network filesystems may preserve, dereference, reject, or transform links. A portable artifact must state whether links are data to preserve or targets to materialize.
 
@@ -159,7 +159,38 @@ It prevents needless copies while avoiding outages and data loss caused by treat
 
 ## Practical Observation
 
-In a disposable directory, create one file, one hard link, and one symbolic link. Record identity, link count, and link target. Edit through the hard link, rename the original name, then inspect both remaining entries. Remove one name at a time and predict what remains before each operation. Do not use links into important directories.
+Compare an in-place write with publishing a new file at the same name. Use Python 3 on a local filesystem that supports both kinds of links. On Windows, use an environment where symbolic link creation is already available.
+
+```python
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    report = root / "report.txt"
+    alias = root / "alias.txt"
+    current = root / "current.txt"
+
+    report.write_text("original", encoding="utf-8")
+    os.link(report, alias)
+    current.symlink_to(report.name)
+    print("same object before:", report.samefile(alias))
+    print("symbolic target:", current.readlink())
+
+    alias.write_text("edited in place", encoding="utf-8")
+    print("through report:", report.read_text(encoding="utf-8"))
+    print("through current:", current.read_text(encoding="utf-8"))
+
+    replacement = root / "next.txt"
+    replacement.write_text("replacement", encoding="utf-8")
+    replacement.replace(report)
+    print("same object after:", report.samefile(alias))
+    print("through alias:", alias.read_text(encoding="utf-8"))
+    print("through current:", current.read_text(encoding="utf-8"))
+```
+
+Before the replacement, both reads return `edited in place`. After the replacement, `samefile()` reports that the hard-link names reach different files. The alias still reads `edited in place`, and the symbolic link reads `replacement` through the same stored target name. For the separate question of an open reader's lifetime, see [Chapter 37](37-filesystems-as-namespaces-and-persistent-state.md).
 
 ## Looking Ahead
 
@@ -169,5 +200,7 @@ Identity and content are not the whole object. Chapter 40 inventories timestamps
 
 - [Linux `inode(7)`](https://man7.org/linux/man-pages/man7/inode.7.html)
 - [Linux `link(2)`](https://man7.org/linux/man-pages/man2/link.2.html)
+- [Linux `rename(2)`](https://man7.org/linux/man-pages/man2/rename.2.html)
 - [Linux `symlink(7)`](https://man7.org/linux/man-pages/man7/symlink.7.html)
 - [Microsoft: Hard Links and Junctions](https://learn.microsoft.com/en-us/windows/win32/fileio/hard-links-and-junctions)
+- [Python: `Path.replace`](https://docs.python.org/3/library/pathlib.html#pathlib.Path.replace)
