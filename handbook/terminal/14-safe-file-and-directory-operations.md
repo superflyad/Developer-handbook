@@ -356,6 +356,26 @@ The output reports a rejection, then publication, then recovery. The `grep -qx` 
 
 Apply the same sequence to a generated configuration by substituting the application's own validation command. If other processes depend on the file, use the owning service's reload procedure and verify the configuration it actually loaded.
 
+### Practice: observe how a bracketed filename is selected
+
+A filename contains brackets that are meaningful to wildcard matchers. Before applying a file operation, check which name the shell or cmdlet will select. In an empty practice directory create `report[1].txt` with the contents `literal record` and `report1.txt` with `pattern record`.
+
+For Bash, compare an unquoted pattern and a quoted operand.
+
+```bash
+cat -- report[1].txt
+cat -- 'report[1].txt'
+```
+
+For PowerShell, keep the argument spelling quoted and change the parameter.
+
+```powershell
+Get-Content -Path 'report[1].txt'
+Get-Content -LiteralPath 'report[1].txt'
+```
+
+Each pair prints `pattern record` followed by `literal record`. [Bash performs filename expansion on unquoted pattern characters](https://www.gnu.org/software/bash/manual/html_node/Filename-Expansion.html). [PowerShell's `Get-Content` documents literal selection separately from wildcard paths](https://learn.microsoft.com/powershell/module/microsoft.powershell.management/get-content#-literalpath). In the PowerShell example, quoting preserves the argument passed to the cmdlet. The parameter controls how the cmdlet uses that argument.
+
 ## References
 
 - [POSIX rename](https://pubs.opengroup.org/onlinepubs/9799919799/functions/rename.html)
