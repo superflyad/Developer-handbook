@@ -70,7 +70,57 @@ Histograms count observations in configured buckets and preserve total count and
 
 Precomputed client-side quantiles often cannot be aggregated correctly. Averaging per-instance p95 values is statistically invalid. If instances expose only quantiles, the global p95 cannot be reconstructed from them.
 
-For a threshold SLO such as “99% under 300 ms,” the most direct SLI is the count at or below the threshold divided by eligible count. It avoids percentile interpolation near the decision boundary.
+For a threshold SLO such as “99% at or under 300 ms,” the most direct SLI is the count at or below the threshold divided by eligible count. It avoids percentile interpolation near the decision boundary.
+
+### Practice: detect a missing latency bucket during a rollout
+
+A task service counts all eligible requests in a classic Prometheus histogram. Its latency indicator is the fraction completed in at most 300 ms. Instance `a` contributes 10 timely requests out of 10 per minute. Instance `b` contributes 45 out of 90. Predict the aggregate, then predict what the query reports if `b` stops exporting the 300 ms bucket but still exports its request count.
+
+With [`promtool`](https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/) from the Prometheus 3.17.0 distribution, save this synthetic fixture as `latency.test.yml` in a scratch directory. Run `promtool test rules latency.test.yml`. No server or scrape target is needed. The fixture supplies the classic histogram series used by the queries.
+
+```yaml
+fuzzy_compare: true
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'task_request_duration_seconds_bucket{instance="a",le="0.3"}'
+        values: '0 10 20 30 40'
+      - series: 'task_request_duration_seconds_count{instance="a"}'
+        values: '0 10 20 30 40'
+      - series: 'task_request_duration_seconds_bucket{instance="b",le="0.3"}'
+        values: '0 45 90 stale _'
+      - series: 'task_request_duration_seconds_count{instance="b"}'
+        values: '0 90 180 270 360'
+    promql_expr_test:
+      - expr: &latency_fraction >-
+          sum(rate(task_request_duration_seconds_bucket{le="0.3"}[2m]))
+          / sum(rate(task_request_duration_seconds_count[2m]))
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 0.55
+      - expr: *latency_fraction
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 0.10
+      - expr: &missing_bucket >-
+          task_request_duration_seconds_count
+          unless ignoring (le)
+          task_request_duration_seconds_bucket{le="0.3"}
+        eval_time: 2m
+        exp_samples: []
+      - expr: *missing_bucket
+        eval_time: 4m
+        exp_samples:
+          - labels: 'task_request_duration_seconds_count{instance="b"}'
+            value: 360
+```
+
+At two minutes the indicator is `(10 + 45) / (10 + 90) = 55%`. Averaging the two instance fractions would give 75% because it gives equal weight to instances with different traffic. At four minutes the query yields 10% because its numerator has lost `b` and its denominator still includes `b`. The measurement has lost coverage. The [set difference](https://prometheus.io/docs/prometheus/latest/querying/operators/#logical-set-binary-operators) identifies the count series without an instant bucket match. Check the metric schema and the expected scrape targets before treating the reported ratio as evidence of a user-facing latency regression.
+
+This diagnostic compares currently visible series. It can miss a target that stopped exporting both series, and it does not prove bucket coverage for a full SLO window. An objective requiring successful and timely outcomes also needs to restrict its numerator to successful requests while retaining the full eligible denominator. See the [Prometheus histogram guide](https://prometheus.io/docs/practices/histograms/) for threshold counts and quantile tradeoffs.
 
 ## 6. Keep metric dimensions bounded
 

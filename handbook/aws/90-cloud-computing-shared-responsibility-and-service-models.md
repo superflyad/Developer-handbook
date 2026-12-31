@@ -346,6 +346,98 @@ Use:
 
 Unbounded parallel retry can turn a brief throttle into a sustained outage and a larger bill.
 
+### Practice: spend only the remaining retry budget
+
+Boto3's `total_max_attempts` includes the initial call. An outer workflow that permits two attempts and calls an SDK with three total attempts can make up to six service requests. Check the effective SDK settings and decide which layer owns retrying. [Boto3 retry settings](https://docs.aws.amazon.com/boto3/latest/guide/retries.html) · [AWS SDK retry behavior](https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html).
+
+The following read-only inventory exercise uses one service attempt per call, with a deterministic clock and jitter. The caller retries throttling, passes the remaining time to each request, and stops before a wait would consume that budget. A real client also has to enforce the I/O timeout on each call.
+
+```python
+from collections.abc import Callable
+import unittest
+
+
+class Throttled(Exception):
+    pass
+
+
+def read_inventory(
+    invoke_once: Callable[[float], str],
+    now: Callable[[], float],
+    sleep: Callable[[float], None],
+    jitter: Callable[[float], float],
+    *,
+    deadline: float,
+) -> str:
+    minimum_request_time = 0.1
+    for attempt in range(3):
+        remaining = deadline - now()
+        if remaining < minimum_request_time:
+            raise TimeoutError("insufficient time for an inventory request")
+        try:
+            return invoke_once(remaining)
+        except Throttled:
+            if attempt == 2:
+                raise
+            delay = jitter(0.5 * 2**attempt)
+            if deadline - now() - delay < minimum_request_time:
+                raise TimeoutError("retry would exhaust the deadline") from None
+            sleep(delay)
+    raise AssertionError("retry loop returned without an outcome")
+
+
+class RetryBudgetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.clock = 0.0
+        self.waits: list[float] = []
+        self.remaining: list[float] = []
+
+    def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.clock += seconds
+
+    def run_inventory(self, outcomes, deadline: float) -> str:
+        responses = iter(outcomes)
+
+        def invoke_once(remaining: float) -> str:
+            self.remaining.append(remaining)
+            self.clock += 0.2
+            outcome = next(responses)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        return read_inventory(
+            invoke_once, lambda: self.clock, self.sleep, lambda ceiling: ceiling / 2,
+            deadline=deadline,
+        )
+
+    def test_two_throttles_then_success(self) -> None:
+        self.assertEqual("inventory", self.run_inventory([Throttled(), Throttled(), "inventory"], 2))
+        self.assertEqual([0.25, 0.5], self.waits)
+        self.assertEqual(3, len(self.remaining))
+        self.assertLess(self.remaining[2], self.remaining[1])
+
+    def test_deadline_prevents_retry(self) -> None:
+        with self.assertRaisesRegex(TimeoutError, "exhaust the deadline"):
+            self.run_inventory([Throttled()], 0.4)
+        self.assertEqual([], self.waits)
+        self.assertEqual(1, len(self.remaining))
+
+    def test_retry_limit_stops_after_three_attempts(self) -> None:
+        with self.assertRaises(Throttled):
+            self.run_inventory([Throttled(), Throttled(), Throttled()], 3)
+        self.assertEqual(3, len(self.remaining))
+        self.assertEqual([0.25, 0.5], self.waits)
+
+    def test_permission_failure_is_reported_without_retry(self) -> None:
+        with self.assertRaises(PermissionError):
+            self.run_inventory([PermissionError()], 2)
+        self.assertEqual(1, len(self.remaining))
+```
+
+Save as `test_retry_budget.py` and run `python -m unittest -v test_retry_budget.py`. The deterministic jitter makes the test repeatable. In production, use the SDK's documented retry mode or randomize within a backoff bound. If a write times out and its result is unknown, resolve the outcome or follow the API's idempotency contract. [AWS guidance on backoff and jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) · [AWS guidance on idempotent APIs](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/).
+
 ## 21. Capacity is not guaranteed by an adjustable quota
 
 A quota grants permission to request up to a value; it does not necessarily reserve physical capacity at the moment of need.
@@ -472,14 +564,14 @@ Do not place the only logs for a failed service inside that service's failure do
 
 ## 28. Practical model: validate a responsibility register
 
-This standard-library example rejects vague ownership and missing operational controls. It does not decide whether a provider's real contract satisfies your requirements.
+This standard-library example checks a responsibility register and a regional concurrency budget. A capacity decision needs an applied limit for the same account, Region, and resource scope as the recovery plan. AWS distinguishes applied quotas from defaults and reports whether a quota is global or has a resource context. A default or a pending increase cannot verify the currently applied value. [AWS Service Quotas terminology](https://docs.aws.amazon.com/servicequotas/latest/userguide/intro.html) · [GetServiceQuota](https://docs.aws.amazon.com/servicequotas/2019-06-24/apireference/API_GetServiceQuota.html).
 
 Save as `test_cloud_contract.py`:
 
 ```python
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import unittest
 
 
@@ -496,6 +588,11 @@ REQUIRED_DOMAINS = {
 VAGUE_OWNERS = {"cloud", "managed", "provider", "shared", "someone"}
 
 
+def is_accountable(owner: str) -> bool:
+    normalized = owner.strip().casefold()
+    return bool(normalized) and normalized not in VAGUE_OWNERS
+
+
 @dataclass(frozen=True)
 class Responsibility:
     domain: str
@@ -509,8 +606,8 @@ class Responsibility:
             raise ValueError(f"unknown responsibility domain: {self.domain}")
         if not self.provider_action.strip():
             raise ValueError(f"{self.domain} lacks provider action")
-        if self.consumer_owner.strip().lower() in VAGUE_OWNERS:
-            raise ValueError(f"{self.domain} has vague consumer owner")
+        if not is_accountable(self.consumer_owner):
+            raise ValueError(f"{self.domain} lacks an accountable consumer owner")
         if not self.consumer_action.strip():
             raise ValueError(f"{self.domain} lacks consumer action")
         if not self.verification.strip():
@@ -518,22 +615,34 @@ class Responsibility:
 
 
 @dataclass(frozen=True)
+class QuotaScope:
+    account: str
+    region: str | None = None
+    resource: str | None = None
+
+
+@dataclass(frozen=True)
 class Quota:
     name: str
-    scope: str
+    required_scope: QuotaScope
+    observed_scope: QuotaScope
     required_peak: int
-    applied_value: int
+    applied_value: int | None
     alarm_threshold: int
     owner: str
 
     def validate(self) -> None:
-        if self.scope not in {"account", "global", "region", "resource"}:
-            raise ValueError(f"invalid quota scope: {self.scope}")
+        if not self.required_scope.account.strip() or self.observed_scope != self.required_scope:
+            raise ValueError(f"quota {self.name} was not observed in the required scope")
+        if self.applied_value is None:
+            raise ValueError(f"quota {self.name} has no observed applied value")
+        if self.required_peak <= 0:
+            raise ValueError(f"quota {self.name} needs a positive recovery peak")
         if self.applied_value < self.required_peak:
             raise ValueError(f"quota {self.name} cannot support required peak")
         if not 0 < self.alarm_threshold < self.applied_value:
             raise ValueError(f"quota {self.name} has invalid alarm threshold")
-        if not self.owner.strip() or self.owner.lower() in VAGUE_OWNERS:
+        if not is_accountable(self.owner):
             raise ValueError(f"quota {self.name} lacks accountable owner")
 
 
@@ -561,7 +670,7 @@ class CloudContract:
             raise ValueError("at least one limiting quota must be recorded")
         for quota in self.quotas:
             quota.validate()
-        if not self.meter_owner.strip() or self.meter_owner.lower() in VAGUE_OWNERS:
+        if not is_accountable(self.meter_owner):
             raise ValueError("metering lacks accountable owner")
         if (
             self.critical_runtime_control_plane_dependency
@@ -581,13 +690,15 @@ def complete_contract() -> CloudContract:
         )
         for domain in sorted(REQUIRED_DOMAINS)
     )
+    scope = QuotaScope(account="workload-account", region="us-east-1")
     return CloudContract(
         service_model="PaaS",
         responsibilities=responsibilities,
         quotas=(
             Quota(
                 name="regional-concurrency",
-                scope="region",
+                required_scope=scope,
+                observed_scope=scope,
                 required_peak=80,
                 applied_value=100,
                 alarm_threshold=70,
@@ -604,60 +715,42 @@ class CloudContractTests(unittest.TestCase):
     def test_complete_contract_is_accepted(self) -> None:
         complete_contract().validate()
 
-    def test_vague_managed_owner_is_rejected(self) -> None:
+    def test_missing_or_vague_owner_is_rejected(self) -> None:
         contract = complete_contract()
-        rows = list(contract.responsibilities)
-        rows[0] = Responsibility(
-            domain=rows[0].domain,
-            provider_action=rows[0].provider_action,
-            consumer_owner="managed",
-            consumer_action=rows[0].consumer_action,
-            verification=rows[0].verification,
-        )
-        broken = CloudContract(
-            service_model=contract.service_model,
-            responsibilities=tuple(rows),
-            quotas=contract.quotas,
-            meter_owner=contract.meter_owner,
-            critical_runtime_control_plane_dependency=False,
-            control_plane_fallback=contract.control_plane_fallback,
-        )
-        with self.assertRaisesRegex(ValueError, "vague"):
-            broken.validate()
+        first, *remaining = contract.responsibilities
+        for owner in (" ", " Managed "):
+            with self.subTest(owner=owner):
+                rows = (replace(first, consumer_owner=owner), *remaining)
+                with self.assertRaisesRegex(ValueError, "accountable consumer owner"):
+                    replace(contract, responsibilities=rows).validate()
 
     def test_quota_below_recovery_peak_is_rejected(self) -> None:
         contract = complete_contract()
-        broken_quota = Quota(
-            name="regional-concurrency",
-            scope="region",
-            required_peak=120,
-            applied_value=100,
-            alarm_threshold=70,
-            owner="platform-capacity",
-        )
-        broken = CloudContract(
-            service_model=contract.service_model,
-            responsibilities=contract.responsibilities,
-            quotas=(broken_quota,),
-            meter_owner=contract.meter_owner,
-            critical_runtime_control_plane_dependency=False,
-            control_plane_fallback=contract.control_plane_fallback,
-        )
+        quota, = contract.quotas
         with self.assertRaisesRegex(ValueError, "required peak"):
-            broken.validate()
+            replace(contract, quotas=(replace(quota, required_peak=120),)).validate()
+
+    def test_quota_observation_must_match_recovery_scope(self) -> None:
+        contract = complete_contract()
+        quota, = contract.quotas
+        other_region = replace(quota.required_scope, region="us-west-2")
+        with self.assertRaisesRegex(ValueError, "required scope"):
+            replace(contract, quotas=(replace(quota, observed_scope=other_region),)).validate()
+
+    def test_default_is_insufficient_when_applied_value_is_unknown(self) -> None:
+        contract = complete_contract()
+        quota, = contract.quotas
+        with self.assertRaisesRegex(ValueError, "no observed applied value"):
+            replace(contract, quotas=(replace(quota, applied_value=None),)).validate()
 
     def test_critical_control_plane_dependency_needs_fallback(self) -> None:
         contract = complete_contract()
-        broken = CloudContract(
-            service_model=contract.service_model,
-            responsibilities=contract.responsibilities,
-            quotas=contract.quotas,
-            meter_owner=contract.meter_owner,
-            critical_runtime_control_plane_dependency=True,
-            control_plane_fallback="",
-        )
         with self.assertRaisesRegex(ValueError, "lacks fallback"):
-            broken.validate()
+            replace(
+                contract,
+                critical_runtime_control_plane_dependency=True,
+                control_plane_fallback="",
+            ).validate()
 
 
 if __name__ == "__main__":
@@ -670,7 +763,7 @@ Run it:
 python -m unittest -v test_cloud_contract.py
 ```
 
-Replace the generic actions with exact service commitments, internal owners, evidence locations, regional quotas, recovery peaks, and metering dimensions. A passing schema proves completeness of the register, not correctness of its claims.
+Predict why an applied value of 100 in a second Region provides no evidence for the first Region's recovery plan. When applying the exercise, record the service and quota codes, the account and Region or resource context, the observation timestamp, and the actual peak including recovery. An applied quota is an upper bound on allowed use. It carries no reservation of physical capacity.
 
 ## 29. Review a cloud service before adoption
 
