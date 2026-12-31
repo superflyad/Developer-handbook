@@ -162,7 +162,9 @@ At 2,000 requests per second and 250 milliseconds, average concurrency is about 
 
 Regional account concurrency is shared. New accounts can start with reduced quotas, and current quotas vary by Region and execution mode. Inspect Service Quotas before launch and load-test the full path.
 
-Concurrency is not request rate. Lambda also applies scaling and request-rate controls. A function that needs 100 environments immediately after being idle may see a different ramp than one already serving steady traffic.
+Check request rate and in-flight concurrency separately. For synchronous Event Function invocations, AWS documents a function-level request rate limit of ten times its concurrency limit. For example, 1,600 requests per second with a mean duration of 40 ms implies about 64 in-flight requests in steady state. A reserved limit of 100 still caps this function at 1,000 synchronous requests per second. Reaching the rate target would require at least 160 available concurrency units for that quota, plus enough account capacity and scaling headroom. [Lambda concurrency and requests per second](https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html) · [Lambda quotas](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html).
+
+Measure concurrent executions, request rate, and throttles together. A function that needs 100 environments immediately after being idle can ramp differently from one already serving steady traffic.
 
 ## 12. Reserved and provisioned concurrency solve different problems
 
@@ -210,7 +212,9 @@ Without partial batch response, one SQS record failure makes the entire batch vi
 
 Catch exceptions per record and make each record's effect idempotent. If the handler throws outside that logic, Lambda treats the whole batch as failed. For FIFO queues, stop after the first failure and report that record plus later unprocessed records so ordering is preserved.
 
-The queue visibility timeout must exceed the function's maximum processing and deletion path with adequate retry margin. Lambda's configuration checks do not replace workload testing. Coordinate:
+Lambda validates that the SQS visibility timeout is at least the function timeout when you create or update the event source mapping. It does not recheck this when you increase the function timeout. AWS's operating recommendation is at least six times the function timeout, plus the configured batching window. FIFO supports a batching window only in provisioned mode. Change the queue timeout before increasing function runtime and verify redelivery and downstream capacity in a test. [AWS Lambda SQS configuration](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html) · [SQS event source parameters](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-parameters.html).
+
+Coordinate:
 
 - function timeout;
 - batch window;
@@ -220,6 +224,77 @@ The queue visibility timeout must exceed the function's maximum processing and d
 - downstream capacity.
 
 Chapter 101's duplicate and DLQ rules still apply; Lambda does not remove them.
+
+### Practice: confirm which Lambda records will be retried
+
+The Lambda mapping expects SQS message IDs in `itemIdentifier`. Chapter 101 used receipt handles for an application-owned delete call. Here the event source mapping owns deletion. Enable `ReportBatchItemFailures` on the mapping to use this response.
+
+Use these synthetic records to predict the effect of a failure on the second record. A Standard queue batch can continue with later records. The FIFO example stops the batch at the first failure and reports all unprocessed records after it.
+
+```python
+import unittest
+from collections.abc import Callable
+from unittest.mock import Mock, call
+
+
+class RecordFailure(Exception):
+    """This record was processed unsuccessfully and should be retried."""
+
+
+def process_batch(
+    records: list[dict[str, str]],
+    apply_record: Callable[[dict[str, str]], None],
+    *,
+    fifo: bool,
+) -> dict[str, list[dict[str, str]]]:
+    failures = []
+    for index, record in enumerate(records):
+        try:
+            apply_record(record)
+        except RecordFailure:
+            failures.append(record["messageId"])
+            if fifo:
+                failures.extend(item["messageId"] for item in records[index + 1:])
+                break
+    return {
+        "batchItemFailures": [{"itemIdentifier": failed_id} for failed_id in failures]
+    }
+
+
+class PartialBatchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.records = [
+            {"messageId": f"message-{name}", "receiptHandle": f"handle-{name}"}
+            for name in ("first", "second", "third")
+        ]
+
+    def test_standard_batch_reports_one_failure_and_continues(self) -> None:
+        apply = Mock(side_effect=[None, RecordFailure("second record"), None])
+        response = process_batch(self.records, apply, fifo=False)
+        self.assertEqual(
+            {"batchItemFailures": [{"itemIdentifier": "message-second"}]}, response
+        )
+        self.assertEqual([call(record) for record in self.records], apply.call_args_list)
+
+    def test_fifo_reports_failed_and_unprocessed_records(self) -> None:
+        apply = Mock(side_effect=[None, RecordFailure("second record")])
+        response = process_batch(self.records, apply, fifo=True)
+        self.assertEqual(
+            {"batchItemFailures": [
+                {"itemIdentifier": "message-second"},
+                {"itemIdentifier": "message-third"},
+            ]},
+            response,
+        )
+        self.assertEqual([call(record) for record in self.records[:2]], apply.call_args_list)
+
+    def test_unhandled_error_has_no_partial_success_response(self) -> None:
+        apply = Mock(side_effect=[None, RuntimeError("handler failed")])
+        with self.assertRaises(RuntimeError):
+            process_batch(self.records, apply, fifo=False)
+```
+
+Save the code as `test_partial_batch.py` and run `python -m unittest -v test_partial_batch.py`. The fixture treats `RecordFailure` as a handled failed outcome. An unhandled exception can replay earlier successful effects, so keep those effects idempotent even when partial responses are enabled. [AWS Lambda SQS error handling](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html#services-sqs-batchfailurereporting).
 
 ## 16. API Gateway is a public contract and policy point
 
@@ -356,7 +431,7 @@ Durable Functions now offer code-first checkpointed workflows; Step Functions of
 
 ## 26. Build a serverless contract checker
 
-This standard-library model checks deadline, capacity, retry, batch, and public API invariants:
+This local model checks the capacity estimate and the synchronous invocation quota independently. Multiplying a peak rate by a p95 duration gives a planning scenario. Compare it with a measured concurrency distribution and throttle count under a representative load. In the model, the rate is function invocations per second, which can differ from the rate of queue records inside batches.
 
 ```python
 from dataclasses import dataclass
@@ -376,7 +451,7 @@ class FunctionContract:
     log_retention_days: int
     least_privilege_reviewed: bool
 
-    def required_concurrency(self) -> int:
+    def concurrency_scenario(self) -> int:
         return ceil(self.peak_requests_per_second * self.p95_duration_seconds)
 
 
@@ -387,6 +462,9 @@ class TriggerContract:
     visibility_timeout_seconds: int = 0
     partial_batch_response: bool = False
     access_policy_declared: bool = False
+    batching_window_seconds: int = 0
+    queue_type: str = "standard"
+    provisioned_pollers: bool = False
 
 
 @dataclass(frozen=True)
@@ -399,8 +477,12 @@ class ServerlessContract:
         trigger = self.trigger
         if function.timeout_seconds <= 0 or function.timeout_seconds > 900:
             raise ValueError("Event Function timeout must be between 1 and 900 seconds")
-        if function.reserved_concurrency < function.required_concurrency():
+        if function.reserved_concurrency < function.concurrency_scenario():
             raise ValueError("reserved concurrency cannot carry the declared peak")
+        if function.invocation == "sync" and (
+            function.peak_requests_per_second > 10 * function.reserved_concurrency
+        ):
+            raise ValueError("synchronous invocation rate exceeds the function quota")
         if function.reserved_concurrency > function.downstream_concurrency_limit:
             raise ValueError("function concurrency exceeds downstream capacity")
         if function.invocation in {"async", "event-source"} and not function.idempotent:
@@ -417,8 +499,15 @@ class ServerlessContract:
             if not trigger.access_policy_declared:
                 raise ValueError("API requires an explicit access policy")
         if trigger.kind == "sqs":
-            if trigger.visibility_timeout_seconds <= function.timeout_seconds + 10:
-                raise ValueError("SQS visibility must exceed function timeout plus margin")
+            window = trigger.batching_window_seconds
+            if trigger.queue_type not in {"standard", "fifo"} or not 0 <= window <= 300:
+                raise ValueError("SQS source needs a known queue type and a batching window from 0 to 300")
+            if trigger.queue_type == "fifo" and window and not trigger.provisioned_pollers:
+                raise ValueError("FIFO batching window requires provisioned pollers")
+            if trigger.visibility_timeout_seconds < function.timeout_seconds:
+                raise ValueError("SQS visibility must cover at least the function timeout")
+            if trigger.visibility_timeout_seconds < 6 * function.timeout_seconds + window:
+                raise ValueError("SQS visibility falls below the reviewed retry and batching budget")
             if not trigger.partial_batch_response:
                 raise ValueError("SQS batches require partial batch response")
 ```
@@ -426,6 +515,7 @@ class ServerlessContract:
 Tests expose the design assumptions:
 
 ```python
+from dataclasses import replace
 import unittest
 
 from serverless_contract import FunctionContract, ServerlessContract, TriggerContract
@@ -456,6 +546,15 @@ class ServerlessContractTests(unittest.TestCase):
             trigger = TriggerContract("api", 15, access_policy_declared=True)
             ServerlessContract(function, trigger).validate()
 
+    def test_fast_synchronous_calls_can_exceed_request_rate_quota(self) -> None:
+        contract = api_contract()
+        function = replace(
+            contract.function, peak_requests_per_second=250, p95_duration_seconds=0.02
+        )
+        self.assertEqual(function.concurrency_scenario(), 5)
+        with self.assertRaisesRegex(ValueError, "synchronous invocation rate"):
+            replace(contract, function=function).validate()
+
     def test_downstream_overload_is_rejected(self) -> None:
         contract = api_contract()
         function = FunctionContract(
@@ -482,8 +581,35 @@ class ServerlessContractTests(unittest.TestCase):
         function = FunctionContract(
             "event-source", 30, 5, 1, 5, 10, True, True, 14, True
         )
-        trigger = TriggerContract("sqs", visibility_timeout_seconds=90)
+        trigger = TriggerContract("sqs", visibility_timeout_seconds=180)
         with self.assertRaisesRegex(ValueError, "partial batch"):
+            ServerlessContract(function, trigger).validate()
+
+    def test_sqs_budget_includes_batching_window(self) -> None:
+        function = FunctionContract(
+            "event-source", 30, 5, 1, 5, 10, True, True, 14, True
+        )
+        short = TriggerContract(
+            "sqs", visibility_timeout_seconds=199, partial_batch_response=True,
+            batching_window_seconds=20,
+        )
+        with self.assertRaisesRegex(ValueError, "retry and batching budget"):
+            ServerlessContract(function, short).validate()
+        enough = TriggerContract(
+            "sqs", visibility_timeout_seconds=200, partial_batch_response=True,
+            batching_window_seconds=20,
+        )
+        ServerlessContract(function, enough).validate()
+
+    def test_fifo_batch_window_requires_provisioned_pollers(self) -> None:
+        function = FunctionContract(
+            "event-source", 30, 5, 1, 5, 10, True, True, 14, True
+        )
+        trigger = TriggerContract(
+            "sqs", visibility_timeout_seconds=200, partial_batch_response=True,
+            batching_window_seconds=20, queue_type="fifo",
+        )
+        with self.assertRaisesRegex(ValueError, "requires provisioned pollers"):
             ServerlessContract(function, trigger).validate()
 
 
