@@ -211,6 +211,7 @@ def write_config(navigation: list[dict[str, object]]) -> None:
         "site_dir": str(OUTPUT),
         "use_directory_urls": True,
         "strict": True,
+        "validation": {"links": {"anchors": "warn"}},
         "theme": {
             "name": "material",
             "custom_dir": str(ROOT / "site" / "overrides"),
