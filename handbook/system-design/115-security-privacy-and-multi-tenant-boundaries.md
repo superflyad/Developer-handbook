@@ -330,6 +330,60 @@ Happy-path tests prove that allowed users can work. Security tests must prove th
 
 Generate combinations of subject, tenant, resource, action, and state. Keep a small set of end-to-end isolation canaries because unit tests cannot detect a bypass around the policy layer.
 
+### Practice: recheck authorization before a queued export reads data
+
+An export job accepted at 09:00 can run after the initiating member loses export permission. Atlas Tasks requires current authorization when the worker reads the dataset and again when a caller downloads the resulting artifact. The queue carries the identity and approved scope established by the API. The worker uses that scope to request a fresh decision.
+
+Predict whether the worker reads the dataset in each case below. The Python 3 fixture uses a synthetic permission snapshot and records the attempted dataset reads.
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ExportJob:
+    requester: str
+    tenant: str
+    dataset: str
+
+
+def run_export(job, dataset_owners, current_grants, read_dataset):
+    scope = (job.requester, job.tenant, "export")
+    if current_grants is None:
+        return "authorization_unavailable"
+    if scope not in current_grants:
+        return "permission_denied"
+    if dataset_owners.get(job.dataset) != job.tenant:
+        return "dataset_out_of_scope"
+    read_dataset(job.tenant, job.dataset)
+    return "export_started"
+
+
+job = ExportJob("reviewer-1", "green", "green-tasks")
+owners = {"green-tasks": "green", "blue-tasks": "blue"}
+requested_scope = ("reviewer-1", "green", "export")
+reads = []
+
+
+def record_read(tenant, dataset):
+    reads.append((tenant, dataset))
+
+
+assert run_export(job, owners, set(), record_read) == "permission_denied"
+assert run_export(job, owners, None, record_read) == "authorization_unavailable"
+assert run_export(job, owners, {("reviewer-1", "blue", "export")}, record_read) == "permission_denied"
+
+out_of_scope = ExportJob(job.requester, job.tenant, "blue-tasks")
+assert run_export(out_of_scope, owners, {requested_scope}, record_read) == "dataset_out_of_scope"
+assert reads == []
+
+assert run_export(job, owners, {requested_scope}, record_read) == "export_started"
+assert reads == [("green", "green-tasks")]
+print("Only the currently authorized tenant dataset was read.")
+```
+
+The permission lookup's result must come from the policy authority. The resource store also needs to enforce the tenant scope on the actual read, which prevents a resource change between the check and use from exposing another tenant's data. Apply the same binding to publication and download, including a way to stop access to already created artifacts under the promised revocation window. The fixture reports an unavailable policy separately so the queue can defer the export without performing the read. [OWASP's Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) supports explicit deny-by-default decisions and verifying each protected operation at its enforcement point.
+
 ## 21. Assign ownership and residual risk
 
 Every accepted threat needs a decision owner and review trigger. Every mitigation needs an implementation owner, verification method, and operational signal. “The security team owns security” leaves application and data boundaries ownerless.
