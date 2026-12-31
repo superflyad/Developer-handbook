@@ -381,6 +381,34 @@ with open("events.txt", encoding="utf-8", newline="") as source:
 
 The new row contributes the service `api,east` as a single value. The other two matching rows still contribute `worker` and `api`. In a report pipeline, preserve those service identities until you group and format them.
 
+### Practice: explain a visible header with a different field name
+
+A report shows a first column labeled `id` in a text viewer. A parser reports that the key `id` is missing. Inspect the file bytes and confirm the reader's decoding choice. This Python 3.11+ fixture creates both the input and observation in a temporary directory.
+
+```python
+import csv
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    report = Path(directory) / "report.csv"
+    report.write_bytes(bytes.fromhex("EFBBBF") + b"id,limit\r\nr17,0\r\n")
+    assert report.read_bytes()[:3].hex(" ") == "ef bb bf"
+
+    def first_row(encoding):
+        with report.open(encoding=encoding, newline="") as stream:
+            return next(csv.DictReader(stream))
+
+    ordinary = first_row("utf-8")
+    signature_aware = first_row("utf-8-sig")
+    assert list(ordinary) == ["\ufeffid", "limit"]
+    assert signature_aware == {"id": "r17", "limit": "0"}
+    print("first key with plain UTF-8:", ascii(next(iter(ordinary))))
+    print("first key after signature handling:", next(iter(signature_aware)))
+```
+
+[Python documents the signature handling of `utf-8-sig`](https://docs.python.org/3.14/library/codecs.html#encodings.utf_8_sig) and [the CSV reader's newline convention](https://docs.python.org/3.14/library/csv.html#csv.reader). Compare the reader's field names and line endings with the producer's documented data format before deciding which decoding behavior to support.
+
 ## References
 
 - [POSIX cut](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/cut.html)
