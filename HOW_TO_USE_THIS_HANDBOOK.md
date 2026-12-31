@@ -47,7 +47,7 @@ Before editing an unfamiliar repository, write down the result you need to chang
 | Narrow change | Correct limit selection and add the zero-case regression test |
 | Finish condition | The zero-case check passes, the omitted and positive cases still pass, and the proposed diff covers the selected behavior |
 
-Name the observable outcome before deciding which module owns it. If reproducing the behavior reveals that existing callers depend on the current result, verify their contract and revisit the proposed scope. Keep test files and setup local until the reviewer can reproduce the claim. For a shared change, carry that baseline into [the review-ready handoff](handbook/git/34-pull-requests-review-and-merge-policy.md).
+Name the observable outcome before deciding which module owns it. If reproducing the behavior reveals that existing callers depend on the current result, verify their contract and revisit the proposed scope. Keep a minimal fixture and its setup alongside the change so the reviewer can reproduce the claim. For a shared change, carry that baseline into [the review-ready handoff](handbook/git/34-pull-requests-review-and-merge-policy.md).
 
 ### Recover a Git change
 
