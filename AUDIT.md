@@ -85,12 +85,12 @@ Start at `74a4079` and examine the first-parent history between each adjacent pa
 | v1.7.0 | #268–#299, excluding #276 | 31 |
 | v1.8.0 | #301–#325 | 25 |
 | v2.0.0-rc.1 | #327–#341 | 15 |
-| v2.0.0 | #343–#347 | 5 |
-| **Expected total** | One separately reviewable change per qualifying squash commit | **301** |
+| v2.0.0 | #343–#347 and #351 | 6 |
+| **Expected total** | One separately reviewable change per qualifying squash commit | **302** |
 
-The v2.0.0 changes [orient readers to the edition](https://github.com/superflyad/Developer-handbook/pull/345), [verify packaged assets before publication](https://github.com/superflyad/Developer-handbook/pull/346), [shorten the offline contents and add a keyboard route to the reader guide](https://github.com/superflyad/Developer-handbook/pull/343), [improve book margins on narrow screens](https://github.com/superflyad/Developer-handbook/pull/344), and [improve homepage contrast in both themes](https://github.com/superflyad/Developer-handbook/pull/347).
+The v2.0.0 changes [orient readers to the edition](https://github.com/superflyad/Developer-handbook/pull/345), [verify packaged assets before publication](https://github.com/superflyad/Developer-handbook/pull/346), [shorten the offline contents and add a keyboard route to the reader guide](https://github.com/superflyad/Developer-handbook/pull/343), [improve book margins on narrow screens](https://github.com/superflyad/Developer-handbook/pull/344), [improve homepage contrast in both themes](https://github.com/superflyad/Developer-handbook/pull/347), and [keep the first printed guide row beside its heading](https://github.com/superflyad/Developer-handbook/pull/351).
 
-The local Chromium review followed the keyboard guide link and its next tab stop, checked 320- and 1,024-pixel reading widths, and measured the primary reading action and cover caption in both themes. The release packaging check accepted a complete disposable package and rejected a sample whose book bytes changed after checksums were written. These observations cover the named controls, links, and package behavior. Verify the live revision, tag ancestry, and downloaded package again at publication.
+The local Chromium review followed the keyboard guide link and its next tab stop, checked 320- and 1,024-pixel reading widths, and measured the primary reading action and cover caption in both themes. The release packaging check accepted a complete disposable package and rejected a sample whose book bytes changed after checksums were written. The local print check kept the first route row beside its heading and kept all 24 fixture rows intact across four printed pages with repeated column headings. These observations cover the named controls, links, print layout, and package behavior. Verify the live revision, tag ancestry, and downloaded package again at publication.
 
 ### Provenance of the first edition
 
