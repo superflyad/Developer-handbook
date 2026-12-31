@@ -322,6 +322,20 @@ For `https://www.example.com/api/orders/42`, record:
 
 This trace turns “CloudFront is down” into a falsifiable claim. A `502` can arise from edge-to-origin certificate failure, an unreachable origin, a load-balancer response, or the application. Evidence must identify the layer that generated it.
 
+### Practice: follow an old DNS answer through a failover
+
+Use two load balancers in a tabletop scenario. The primary and secondary Route 53 failover records are aliases with target health enabled. Each load balancer has one target group with the default health thresholds. The secondary stays healthy throughout the exercise. The rows are synthetic observations of requests reaching an ALB. Predict which layer supplied each result before reading the last column.
+
+| DNS observation | Load balancer and log evidence | Conclusion to verify |
+| --- | --- | --- |
+| A fresh authoritative answer points to the secondary. The client still uses a cached primary answer. | Every registered primary target is unhealthy. A correlated primary ALB log has `elb_status_code=503` and `target_status_code=503`. | Route 53 has changed new answers, while the existing client still reaches the primary. Its registered targets can receive requests through ALB fail-open. The target returned this 503. |
+| The client reaches the same primary address during a different test. | The matched listener rule forwards to a target group with no registered targets. The ALB log has `elb_status_code=503` and `target_status_code=-`. | The ALB returned the result. The missing target status is consistent with an absent target response. Check the forward action and target registration before inferring a target-side application error. |
+| A later request uses the secondary answer. | The secondary ALB receives the request. A target returns an application response and the business check succeeds. | The observed client recovered. Record the request time, resolver answer and remaining TTL, and the business check. A changed DNS answer alone cannot establish this outcome. |
+
+[Route 53 alias target health](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resource-record-sets-values-failover-alias.html) · [ALB health checks](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html) · [ALB 503 troubleshooting](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-troubleshooting.html#http-503-issues) · [ALB access log fields](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html#access-log-entry-format).
+
+When a target group has customized routing or DNS failover thresholds, record the configured values and the cross-zone setting before predicting its behavior. The threshold is evaluated over the targets the node can use. [ALB unhealthy state actions](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-target-groups.html#unhealthy-state-actions).
+
 ## 22. Observe the delivery path by layer
 
 Combine evidence without flattening it:
@@ -359,12 +373,16 @@ Define expected response, maximum detection time, degraded behavior, recovery ow
 
 ## 24. Build a delivery contract checker
 
-The following standard-library lab encodes one opinionated policy for a sensitive, production web service. It does not prove that AWS resources match the model; it makes architectural assumptions executable before an authorized inventory tool performs that comparison.
+This local checker validates a proposed edge policy for a sensitive service. The application declares which fields change each public representation, which fields the origin needs to authorize a request, and which behaviors serve personalized responses. This service requires all three cache TTLs to be zero on its personalized paths. The checker also uses CloudFront's actual HTTP method sets. [CloudFront allowed methods](https://docs.aws.amazon.com/cloudfront/latest/APIReference/API_AllowedMethods.html) · [CloudFront managed cache policies](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-cache-policies.html#managed-cache-policy-caching-disabled).
 
 ```python
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+
+READ_METHODS = frozenset({"GET", "HEAD"})
+READ_AND_PREFLIGHT = READ_METHODS | {"OPTIONS"}
+ALL_METHODS = READ_AND_PREFLIGHT | {"PUT", "PATCH", "POST", "DELETE"}
 
 
 @dataclass(frozen=True)
@@ -396,6 +414,7 @@ class CacheBehavior:
     cached_methods: frozenset[str]
     cache_key_fields: frozenset[str] = field(default_factory=frozenset)
     origin_request_fields: frozenset[str] = field(default_factory=frozenset)
+    representation_fields: frozenset[str] = field(default_factory=frozenset)
     identity_fields: frozenset[str] = field(default_factory=frozenset)
     min_ttl: int = 0
     default_ttl: int = 0
@@ -412,17 +431,24 @@ class CacheBehavior:
             raise ValueError(f"{self.path_pattern}: viewers must use HTTPS")
         if self.origin_protocol_policy != "https-only":
             raise ValueError(f"{self.path_pattern}: origin must use HTTPS")
+        if self.allowed_methods not in (READ_METHODS, READ_AND_PREFLIGHT, ALL_METHODS):
+            raise ValueError(f"{self.path_pattern}: unsupported CloudFront allowed method set")
+        if self.cached_methods not in (READ_METHODS, READ_AND_PREFLIGHT):
+            raise ValueError(f"{self.path_pattern}: unsupported CloudFront cached method set")
         if not self.cached_methods <= self.allowed_methods:
             raise ValueError(f"{self.path_pattern}: cached methods must be allowed")
-        if not self.cached_methods <= {"GET", "HEAD", "OPTIONS"}:
-            raise ValueError(f"{self.path_pattern}: mutating methods cannot be cached")
         if not 0 <= self.min_ttl <= self.default_ttl <= self.max_ttl:
             raise ValueError(f"{self.path_pattern}: TTLs must be ordered")
-        if self.personalized and self.caching_enabled:
+        if self.personalized:
             if not self.identity_fields:
-                raise ValueError(f"{self.path_pattern}: cached personalization needs identity")
-            if not self.identity_fields <= self.cache_key_fields:
-                raise ValueError(f"{self.path_pattern}: identity must vary cache key")
+                raise ValueError(f"{self.path_pattern}: personalized behavior needs declared identity inputs")
+            forwarded = self.cache_key_fields | self.origin_request_fields
+            if not self.identity_fields <= forwarded:
+                raise ValueError(f"{self.path_pattern}: identity inputs must reach the origin")
+            if self.caching_enabled:
+                raise ValueError(f"{self.path_pattern}: personalized behavior needs zero TTLs")
+        if self.caching_enabled and not self.representation_fields <= self.cache_key_fields:
+            raise ValueError(f"{self.path_pattern}: representation fields must vary cache key")
         if self.immutable_assets and not self.caching_enabled:
             raise ValueError(f"{self.path_pattern}: immutable assets should be cacheable")
 
@@ -468,12 +494,17 @@ class DeliveryContract:
             raise ValueError("origin bypass must be prevented")
 ```
 
-Tests exercise the security and availability boundaries:
+The public asset fixture varies by language and forwards a request ID for origin telemetry. The personalized fixture forwards its identity inputs and disables response caching. Cache-key fields are also forwarded to the origin, so they need only appear in the cache policy. [CloudFront cache keys](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/understanding-the-cache-key.html) · [CloudFront origin requests](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/controlling-origin-requests.html).
+
+Tests exercise both behaviors:
 
 ```python
+from dataclasses import replace
 import unittest
 
 from delivery_contract import (
+    ALL_METHODS,
+    READ_METHODS,
     CacheBehavior,
     DeliveryContract,
     DnsContract,
@@ -504,8 +535,11 @@ def valid_contract() -> DeliveryContract:
                 path_pattern="/assets/*",
                 viewer_protocol_policy="redirect-to-https",
                 origin_protocol_policy="https-only",
-                allowed_methods=frozenset({"GET", "HEAD"}),
-                cached_methods=frozenset({"GET", "HEAD"}),
+                allowed_methods=READ_METHODS,
+                cached_methods=READ_METHODS,
+                cache_key_fields=frozenset({"accept-language"}),
+                origin_request_fields=frozenset({"x-request-id"}),
+                representation_fields=frozenset({"accept-language"}),
                 min_ttl=3600,
                 default_ttl=86400,
                 max_ttl=31536000,
@@ -515,8 +549,8 @@ def valid_contract() -> DeliveryContract:
                 path_pattern="*",
                 viewer_protocol_policy="https-only",
                 origin_protocol_policy="https-only",
-                allowed_methods=frozenset({"GET", "HEAD", "POST"}),
-                cached_methods=frozenset({"GET", "HEAD"}),
+                allowed_methods=ALL_METHODS,
+                cached_methods=READ_METHODS,
                 origin_request_fields=frozenset({"authorization", "x-request-id"}),
                 identity_fields=frozenset({"authorization"}),
                 personalized=True,
@@ -532,55 +566,47 @@ class DeliveryContractTests(unittest.TestCase):
 
     def test_single_az_is_rejected(self) -> None:
         contract = valid_contract()
-        broken = DeliveryContract(
-            contract.dns,
-            LoadBalancerContract(**{
-                **contract.load_balancer.__dict__,
-                "availability_zones": frozenset({"use1-az1"}),
-            }),
-            contract.behaviors,
-            contract.origin_private,
-        )
+        lb = replace(contract.load_balancer, availability_zones=frozenset({"use1-az1"}))
         with self.assertRaisesRegex(ValueError, "at least two AZs"):
-            broken.validate()
+            replace(contract, load_balancer=lb).validate()
 
     def test_plaintext_origin_is_rejected(self) -> None:
-        contract = valid_contract()
-        behavior = CacheBehavior(**{
-            **contract.behaviors[1].__dict__,
-            "origin_protocol_policy": "http-only",
-        })
-        broken = DeliveryContract(
-            contract.dns, contract.load_balancer,
-            (contract.behaviors[0], behavior), contract.origin_private,
-        )
+        personalized = valid_contract().behaviors[1]
         with self.assertRaisesRegex(ValueError, "origin must use HTTPS"):
-            broken.validate()
+            replace(personalized, origin_protocol_policy="http-only").validate()
 
     def test_shared_personalized_cache_is_rejected(self) -> None:
-        contract = valid_contract()
-        behavior = CacheBehavior(**{
-            **contract.behaviors[1].__dict__,
-            "default_ttl": 60,
-            "max_ttl": 60,
-        })
-        broken = DeliveryContract(
-            contract.dns, contract.load_balancer,
-            (contract.behaviors[0], behavior), contract.origin_private,
-        )
-        with self.assertRaisesRegex(ValueError, "identity must vary cache key"):
-            broken.validate()
+        personalized = valid_contract().behaviors[1]
+        with self.assertRaisesRegex(ValueError, "zero TTLs"):
+            replace(
+                personalized, min_ttl=60, default_ttl=60, max_ttl=60,
+                cache_key_fields=frozenset({"authorization"}),
+            ).validate()
+
+    def test_authorization_input_must_reach_origin_even_with_caching_disabled(self) -> None:
+        personalized = valid_contract().behaviors[1]
+        with self.assertRaisesRegex(ValueError, "must reach the origin"):
+            replace(personalized, origin_request_fields=frozenset({"x-request-id"})).validate()
+
+    def test_forwarded_representation_field_must_also_vary_cache_key(self) -> None:
+        assets = valid_contract().behaviors[0]
+        with self.assertRaisesRegex(ValueError, "must vary cache key"):
+            replace(
+                assets,
+                cache_key_fields=frozenset(),
+                origin_request_fields=assets.origin_request_fields | {"accept-language"},
+            ).validate()
+
+    def test_cloudfront_cannot_express_arbitrary_allowed_method_subsets(self) -> None:
+        personalized = valid_contract().behaviors[1]
+        with self.assertRaisesRegex(ValueError, "allowed method set"):
+            replace(personalized, allowed_methods=READ_METHODS | {"POST"}).validate()
 
     def test_unrehearsed_dns_failure_is_rejected(self) -> None:
         contract = valid_contract()
-        broken = DeliveryContract(
-            DnsContract("failover", 60, "evaluate-target-health", False),
-            contract.load_balancer,
-            contract.behaviors,
-            contract.origin_private,
-        )
+        dns = replace(contract.dns, all_unhealthy_tested=False)
         with self.assertRaisesRegex(ValueError, "all-unhealthy"):
-            broken.validate()
+            replace(contract, dns=dns).validate()
 
 
 if __name__ == "__main__":
@@ -592,6 +618,8 @@ Save the blocks as `delivery_contract.py` and `test_delivery_contract.py`, then 
 ```bash
 python -m unittest -v test_delivery_contract.py
 ```
+
+The personalized path enables the full CloudFront method set because the application needs POST. The origin still enforces its own method allowlist and authorization. During validation, compare two public language variants, then verify the sensitive path and its error responses separately using reviewed disposable test identities. The checker covers declared inputs and TTLs. Runtime cache behavior and authorization require separate observations.
 
 The example uses AZ IDs to avoid account-specific Availability Zone names. A production verifier should query authorized read-only inventory for Route 53 records and health checks, distribution behaviors and policies, certificates, load-balancer listeners and rules, target health, subnets, logging, and origin policy. It must not change DNS, invalidate content, deregister targets, or modify distributions during validation.
 

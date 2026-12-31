@@ -270,7 +270,7 @@ Isolation is a system property. No single flag can substitute for this analysis.
 
 ## 18. Safe lab: inspect an isolated process
 
-This lab requires a disposable Docker-compatible Linux container environment and a locally approved image. The example uses an Alpine version tag for readability; for controlled or repeatable use, resolve and record an approved digest first.
+This lab requires a disposable Docker-compatible Linux container environment and an approved Alpine-compatible image already available to that engine. Set `HANDBOOK_LAB_IMAGE` to the local reference. For repeatable use, record the approved image digest. The command uses the engine's existing image cache.
 
 The script creates one bounded container, inspects it, and removes it through an exit trap:
 
@@ -278,32 +278,37 @@ The script creates one bounded container, inspects it, and removes it through an
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-name="handbook-isolation-$RANDOM"
-image="alpine:3.21"
+image=${HANDBOOK_LAB_IMAGE:?set HANDBOOK_LAB_IMAGE to an approved local image}
+container_id=''
 
 cleanup() {
-  docker rm --force "$name" >/dev/null 2>&1 || true
+  if [[ -n $container_id ]]; then
+    docker rm --force "$container_id" >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
 
-docker run --detach \
-  --name "$name" \
+started_id=$(docker run --detach --rm --pull=never \
   --network none \
   --read-only \
-  --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m \
+  --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777 \
   --memory 128m \
   --cpus 0.50 \
   --pids-limit 64 \
   --user 65532:65532 \
   --cap-drop ALL \
   --security-opt no-new-privileges:true \
-  "$image" sleep 300 >/dev/null
+  "$image" sleep 300) || exit "$?"
+container_id=$started_id
 
 docker inspect --format \
-  'host-visible-pid={{.State.Pid}} image={{.Image}}' \
-  "$name"
+  'container={{.Id}} engine-pid={{.State.Pid}} image={{.Image}}' \
+  "$container_id"
+docker inspect --format \
+  'rootfs-readonly={{.HostConfig.ReadonlyRootfs}} pids-limit={{.HostConfig.PidsLimit}}' \
+  "$container_id"
 
-docker exec "$name" sh -c '
+docker exec --interactive "$container_id" sh -s <<'CONTAINER_OBSERVATION'
   set -eu
   echo "identity:"
   id
@@ -318,25 +323,26 @@ docker exec "$name" sh -c '
   done
   echo "cgroup membership:"
   cat /proc/self/cgroup
+  grep -E '^(CapEff|NoNewPrivs):' /proc/self/status
   if test -r /sys/fs/cgroup/memory.max; then
     printf "memory.max="
     cat /sys/fs/cgroup/memory.max
   fi
-  if touch /etc/should-fail 2>/dev/null; then
-    echo "unexpected: root filesystem was writable" >&2
-    exit 1
-  fi
+  awk '
+    $5 == "/" && $6 ~ /(^|,)ro(,|$)/ {
+      print "root mount options=" $6
+      read_only = 1
+    }
+    END { if (!read_only) exit 1 }
+  ' /proc/self/mountinfo
   touch /tmp/works
-  echo "read-only root rejected a write; tmpfs accepted one"
-'
-
-docker rm --force "$name" >/dev/null
-trap - EXIT
+  echo "tmpfs accepted a write from the configured user"
+CONTAINER_OBSERVATION
 ```
 
 Observe that `ps` shows the container's PID namespace view while `docker inspect` reports the process ID visible to the Linux engine host. On Docker Desktop, that host-visible PID belongs to the managed Linux VM, not directly to Windows or macOS.
 
-Run `docker inspect "$name"` before cleanup in a second experiment and locate the effective user, cgroup limits, capability drops, namespaces, mounts, and security options. Do not run the lab with `--privileged` merely to compare output.
+Compare the engine's configured read-only root flag with the root entry in the process's mount information. A failed write under `/etc` can also result from the non-root user's permissions, so the mount options supply the direct evidence. The successful `/tmp` write exercises a separate mount. Cleanup uses the actual ID returned by the successful start.
 
 ## 19. Interpret absence carefully
 
@@ -425,5 +431,7 @@ The runtime needs a filesystem and configuration to start that isolated process.
 - [Open Container Initiative Runtime Specification: Bundle](https://specs.opencontainers.org/runtime-spec/bundle/)
 - [Open Container Initiative Runtime Specification: Linux configuration](https://specs.opencontainers.org/runtime-spec/config-linux/)
 - [Docker Engine security](https://docs.docker.com/engine/security/)
+- [Docker Engine container run options](https://docs.docker.com/reference/cli/docker/container/run/)
+- [Linux `proc_pid_mountinfo(5)` manual page](https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html)
 - [Docker Engine rootless mode](https://docs.docker.com/engine/security/rootless/)
 - [Microsoft: Windows and containers](https://learn.microsoft.com/en-us/virtualization/windowscontainers/about/)

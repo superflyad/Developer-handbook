@@ -425,54 +425,75 @@ If the container cannot see a cause, that may be correct isolation, not missing 
 
 ## 29. Safe engine lab: observe health and a bounded OOM
 
-On an approved disposable Linux Docker-compatible engine, this Bash lab starts one constrained healthy service and one disposable memory worker. The worker is limited to 64 MiB with swap disabled for the cgroup, so its deliberate allocation loop cannot consume unbounded host memory.
+Use an approved disposable Linux Docker Engine with cgroups v2, a local Docker context, and Bash. Set `HANDBOOK_HEALTH_IMAGE` to an approved, cached digest reference with `sh` and `sleep`, and set `HANDBOOK_OOM_IMAGE` to an approved, cached digest reference with `python`. The two containers use no network and the worker checks its effective memory and swap limits before allocating anything.
 
 ```bash
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-suffix="$RANDOM-$$"
-service="handbook-health-$suffix"
-worker="handbook-oom-$suffix"
-service_image="alpine:3.21"
-worker_image="python:3.13-alpine"
+: "${HANDBOOK_HEALTH_IMAGE:?set a cached, digest-pinned shell image}"
+: "${HANDBOOK_OOM_IMAGE:?set a cached, digest-pinned Python image}"
+if [[ $(docker info --format '{{.OSType}} {{.CgroupVersion}}') != 'linux 2' ]]; then
+  printf 'This lab requires Linux Docker Engine with cgroups v2.\n' >&2
+  exit 1
+fi
+for image in "$HANDBOOK_HEALTH_IMAGE" "$HANDBOOK_OOM_IMAGE"; do
+  if [[ ! $image =~ @sha256:[0-9a-f]{64}$ ]]; then
+    printf 'Expected a digest-pinned image reference: %s\n' "$image" >&2
+    exit 1
+  fi
+  docker image inspect "$image" >/dev/null
+done
+
+service=""
+worker=""
 
 cleanup() {
-  docker rm --force "$service" "$worker" >/dev/null 2>&1 || true
+  if [[ -n $worker ]]; then
+    docker rm --force "$worker" >/dev/null 2>&1 || true
+  fi
+  if [[ -n $service ]]; then
+    docker rm --force "$service" >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-docker run --detach \
-  --name "$service" \
-  --memory 64m \
-  --memory-swap 64m \
-  --cpus 0.50 \
-  --pids-limit 64 \
-  --read-only \
-  --tmpfs /run:rw,nosuid,nodev,noexec,size=1m \
-  --cap-drop ALL \
-  --security-opt no-new-privileges \
+limits=(
+  --detach --pull=never --network none --cgroupns private
+  --memory 64m --memory-swap 64m --cpus 0.50 --pids-limit 64
+  --user 65532:65532 --read-only --cap-drop ALL
+  --security-opt no-new-privileges
+)
+service=$(docker run "${limits[@]}" \
+  --tmpfs /run:rw,nosuid,nodev,noexec,size=1m,mode=1777 \
   --health-cmd 'test -f /run/ready' \
   --health-interval 1s \
   --health-timeout 1s \
   --health-retries 5 \
   --health-start-period 1s \
-  "$service_image" sh -c '
+  "$HANDBOOK_HEALTH_IMAGE" sh -c '
     trap "rm -f /run/ready; exit 0" TERM INT
     printf "service-started\n"
     : > /run/ready
     while :; do sleep 1; done
-  ' >/dev/null
+  ')
+printf 'service-id=%s\n' "$service"
 
 health=""
-for attempt in $(seq 1 20); do
-  health="$(
-    docker inspect "$service" --format '{{.State.Health.Status}}'
-  )"
-  test "$health" = "healthy" && break
+for attempt in {1..60}; do
+  health=$(docker inspect "$service" --format '{{.State.Health.Status}}')
+  if [[ $health == healthy ]]; then
+    break
+  fi
   sleep 0.25
 done
-test "$health" = "healthy"
+if [[ $health != healthy ]]; then
+  docker logs "$service" >&2
+  docker inspect "$service" --format '{{json .State}}' >&2
+  exit 1
+fi
 
 docker stats --no-stream "$service"
 docker logs "$service"
@@ -480,39 +501,33 @@ docker inspect "$service" --format \
   'memory={{.HostConfig.Memory}} memory_swap={{.HostConfig.MemorySwap}} nano_cpus={{.HostConfig.NanoCpus}} pids={{.HostConfig.PidsLimit}}'
 docker inspect "$service" --format '{{json .State.Health}}'
 
-docker run --detach \
-  --name "$worker" \
-  --memory 64m \
-  --memory-swap 64m \
-  --cpus 0.50 \
-  --pids-limit 64 \
-  --read-only \
-  --cap-drop ALL \
-  --security-opt no-new-privileges \
-  "$worker_image" python -c '
+worker=$(docker run "${limits[@]}" "$HANDBOOK_OOM_IMAGE" python -c '
+from pathlib import Path
+
+cgroup = Path("/sys/fs/cgroup")
+memory = (cgroup / "memory.max").read_text().strip()
+swap = (cgroup / "memory.swap.max").read_text().strip()
+if (memory, swap) != ("67108864", "0"):
+    raise SystemExit(f"Unexpected limits: memory.max={memory} memory.swap.max={swap}")
+print(f"memory.max={memory} memory.swap.max={swap}", flush=True)
+
 chunks = []
-while True:
+for _ in range(12):
     chunks.append(bytearray(8 * 1024 * 1024))
-  ' >/dev/null
+raise SystemExit("Unexpected completion under the confirmed memory limit")
+')
+printf 'worker-id=%s\n' "$worker"
 
-set +e
-exit_code="$(docker wait "$worker")"
-wait_status=$?
-set -e
-test "$wait_status" -eq 0
-
-oom_killed="$(
-  docker inspect "$worker" --format '{{.State.OOMKilled}}'
-)"
-test "$oom_killed" = "true"
-
+# The wait command prints the container exit code on a successful wait.
+exit_code=$(docker wait "$worker")
+docker logs "$worker"
+oom_killed=$(docker inspect "$worker" --format '{{.State.OOMKilled}}')
 printf 'worker exit code: %s\n' "$exit_code"
 docker inspect "$worker" --format '{{json .State}}'
+test "$oom_killed" = true
 ```
 
-The worker intentionally fails; never substitute an unlimited host process. The exact exit code can vary by runtime and platform, so the lab asserts the runtime's OOM flag instead of assuming that 137 proves the cause.
-
-This lab is Linux-cgroup specific. Docker Desktop adds a virtual-machine resource boundary, and Windows containers use different enforcement and metrics. Pin approved image digests when using the lab as evidence.
+The lab checks the kernel's `memory.max` and `memory.swap.max` values before attempting up to 96 MiB of allocations. A missing controller or a different limit stops the worker before that exercise. Compare the exit code, timestamps, and `OOMKilled` flag. Exit code 137 alone cannot identify who sent `SIGKILL`. [Docker resource constraints](https://docs.docker.com/engine/containers/resource_constraints/) · [Linux cgroups v2 memory controller](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory).
 
 ## 30. Use an incident evidence worksheet
 

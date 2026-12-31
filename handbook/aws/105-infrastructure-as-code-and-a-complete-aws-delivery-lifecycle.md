@@ -197,6 +197,78 @@ If the tool must recalculate the plan, the prior approval no longer applies when
 
 CloudFormation invalidates other change sets after one changes the stack. Terraform saved plans bind configuration and prior-state assumptions. In both cases, detect staleness rather than pretending the old proposal remains authoritative.
 
+### Practice: reject a saved plan after another apply
+
+Run this exercise with Terraform 1.4 or later and Python 3.10 or later. It creates a disposable local state with the built-in `terraform_data` resource. Two plans are saved from the same starting state. Predict what will happen to the first plan after the second one is applied. The example uses synthetic input and needs no AWS credentials or provider download. [Terraform saved plans](https://developer.hashicorp.com/terraform/cli/commands/plan) · [Built-in terraform_data resource](https://developer.hashicorp.com/terraform/language/resources/terraform-data).
+
+Save as `test_saved_plan.py`:
+
+```python
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+
+
+CONFIG = """
+terraform {
+  required_version = ">= 1.4"
+}
+
+variable "release_label" {
+  type = string
+}
+
+resource "terraform_data" "release" {
+  input = var.release_label
+}
+
+output "release_label" {
+  value = terraform_data.release.output
+}
+"""
+
+
+class SavedPlanTests(unittest.TestCase):
+    def test_a_saved_plan_cannot_apply_after_a_second_writer(self) -> None:
+        executable = shutil.which("terraform")
+        self.assertIsNotNone(executable, "Install Terraform before running this exercise")
+        with TemporaryDirectory(prefix="handbook-terraform-") as directory:
+            workspace = Path(directory)
+            (workspace / "main.tf").write_text(CONFIG, encoding="utf-8")
+            cli_config = workspace / "terraform.rc"
+            cli_config.write_text("", encoding="utf-8")
+            environment = {
+                key: value for key, value in os.environ.items()
+                if not key.upper().startswith("TF_")
+            }
+            environment["TF_CLI_CONFIG_FILE"] = str(cli_config)
+            environment["CHECKPOINT_DISABLE"] = "1"
+
+            def terraform(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [executable, *args], cwd=workspace, env=environment,
+                    text=True, capture_output=True, timeout=30, check=check,
+                )
+
+            terraform("init", "-input=false", "-no-color")
+            terraform("apply", "-auto-approve", "-input=false", "-no-color", "-var=release_label=initial")
+            terraform("plan", "-input=false", "-no-color", "-var=release_label=first", "-out=first.tfplan")
+            terraform("plan", "-input=false", "-no-color", "-var=release_label=second", "-out=second.tfplan")
+            terraform("apply", "-input=false", "-no-color", "second.tfplan")
+
+            stale = terraform("apply", "-input=false", "-no-color", "first.tfplan", check=False)
+            self.assertNotEqual(stale.returncode, 0, stale.stdout)
+            self.assertIn("Saved plan is stale", stale.stderr)
+            current = terraform("output", "-json", "release_label")
+            self.assertEqual("second", json.loads(current.stdout))
+```
+
+Run `python -m unittest -v test_saved_plan.py`. The rejected apply leaves the second value in state. In a shared workflow, generate a new plan from fresh state, review its operations, and renew approval before execution. Treat saved plans as restricted artifacts because they can contain sensitive values. [Applying a Terraform saved plan](https://developer.hashicorp.com/terraform/cli/commands/apply#saved-plan-mode).
+
 ## 11. Separate build, review, and execution identities
 
 A developer or pull-request job can format, test, synthesize, and request a read-only plan without permanent production administrator credentials. A controlled deployment identity can execute the approved operations.
