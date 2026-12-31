@@ -49,14 +49,15 @@ def main() -> None:
                 timeout=20,
             )
 
-    check_network_lab()
+    image = "docker.io/library/busybox:1.37.0@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a"
+    check_network_lab(image)
+    check_compose_lab(image)
 
 
-def check_network_lab() -> None:
+def check_network_lab(image: str) -> None:
     chapter = ROOT / "handbook/containers/84-container-networking-ports-and-service-discovery.md"
     sample = chapter.read_text(encoding="utf-8").split("## 23.", 1)[1].split("## 24.", 1)[0]
     lab, = re.findall(r"^\x60{3}bash\n(.*?)\n\x60{3}$", sample, re.MULTILINE | re.DOTALL)
-    image = "docker.io/library/alpine:3.23.4@sha256:4d889c14e7d5a73929ab00be2ef8ff22437e7cbc545931e52554a7b00e123d8b"
     print("Checking the Chapter 84 peer and host network paths on Linux", flush=True)
     subprocess.run(["docker", "pull", "--platform", "linux/amd64", image], check=True, timeout=90)
     with TemporaryDirectory(prefix="handbook-network-observation-") as directory:
@@ -93,6 +94,46 @@ def check_network_lab() -> None:
     if ids["network-id"] in networks or ids["server-id"] in containers:
         raise SystemExit("The lab's network or server remained after cleanup")
     print("Verified live bridge DNS, loopback publication, and exact-resource cleanup.", flush=True)
+
+
+def check_compose_lab(image: str) -> None:
+    chapter = ROOT / "handbook/containers/85-multi-container-applications-with-compose.md"
+    sample = chapter.read_text(encoding="utf-8").split("## 26.", 1)[1].split("## 27.", 1)[0]
+    lab, = re.findall(r"^\x60{3}bash\n(.*?)\n\x60{3}$", sample, re.MULTILINE | re.DOTALL)
+    print("Checking the Chapter 85 Compose readiness and teardown lab on Linux", flush=True)
+    with TemporaryDirectory(prefix="handbook-compose-observation-") as directory:
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-s"],
+            input=lab,
+            text=True,
+            encoding="utf-8",
+            cwd=directory,
+            env={**os.environ, "HANDBOOK_LAB_IMAGE": image, "TMPDIR": directory},
+            capture_output=True,
+            timeout=105,
+        )
+        if any(Path(directory).iterdir()):
+            raise SystemExit("The lab's temporary Compose file or directory remains")
+    print(result.stdout, end="", flush=True)
+    if result.returncode:
+        raise SystemExit(result.stderr or "The exact Compose lab failed")
+    project = re.search(r"(?m)^lab-project=([a-z0-9-]+)$", result.stdout)
+    volume = re.search(r"(?m)^volume-retained-after-down=(\S+)$", result.stdout)
+    if not project or not volume or "peer and host requests returned compose-ready" not in result.stdout:
+        raise SystemExit("The Compose lab did not record the expected requests and retained volume")
+    project_filter = f"label=com.docker.compose.project={project.group(1)}"
+    for arguments in (
+        ("ps", "--all", "--quiet"),
+        ("network", "ls", "--quiet"),
+        ("volume", "ls", "--quiet"),
+    ):
+        output = subprocess.check_output(
+            ["docker", *arguments, "--filter", project_filter],
+            text=True, encoding="utf-8", timeout=15,
+        )
+        if output.strip():
+            raise SystemExit("A disposable project resource remained after cleanup")
+    print("Verified Compose initialization, both requests, retained volume, and project cleanup.", flush=True)
 
 
 if __name__ == "__main__":
