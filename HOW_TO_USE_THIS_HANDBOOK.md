@@ -39,6 +39,18 @@ A reviewer should be able to read the expected behavior, reproduce it on that re
 
 Start with [the working tree, index, and HEAD](handbook/git/25-the-working-tree-index-and-head.md) to locate the change. [Undoing Changes and Recovering Work](handbook/git/33-undoing-changes-and-recovering-work.md) helps you choose a recovery path based on where the change lives and whether others already depend on it. Verify the resulting diff and branch history before sharing the recovery.
 
+### Follow one behavior change from report to rollout
+
+Use the retry-limit change as a small worked example of a normal delivery cycle. Carry the same behavior claim into each step. In this case, an explicit zero allows the initial attempt and disables retries.
+
+1. [Find what changed in history](handbook/git/27-reading-history-and-investigating-changes.md#practice-trace-the-revision-that-changed-a-default). Identify the behavior to reproduce and save its starting revision.
+2. [Capture the failing case and passing controls](handbook/automation/73-testing-linting-and-type-checking-automation.md#practice-establish-the-failing-case-before-editing). Make a narrow correction and rerun the same focused check.
+3. [Review the effect at the caller](handbook/git/34-pull-requests-review-and-merge-policy.md#practice-carry-one-behavior-from-the-diff-to-a-caller). Record the checked candidate revision and prove how zero changes the observed number of attempts.
+4. [Review old and new readers](handbook/system-design/107-interfaces-contracts-and-evolution.md#practice-test-a-persisted-setting-against-old-and-new-readers). Decide when the new value may be persisted and which fallback can still process it.
+5. [Verify the first cohort](handbook/automation/77-a-complete-ci-cd-automation-lifecycle.md#practice-distinguish-a-deployed-setting-from-its-effect). Check the serving revision and the relevant caller outcome before expanding.
+
+At the end, hand off the affected cohort, observable success condition, and proven fallback. Use the [rollout handoff rehearsal](handbook/observability/127-incident-response-and-operational-coordination.md#practice-hand-off-a-paused-rollout-with-a-constrained-rollback) when someone else needs to take the next action.
+
 ### Find where a request fails
 
 Use the [network troubleshooting workflow](handbook/networking/63-a-complete-network-troubleshooting-workflow.md) to choose where to test name resolution, connection establishment, TLS, or the application response. If you have a trace for the failing request, use [traces and causal context](handbook/observability/122-traces-profiles-and-causal-context.md) to narrow the delay or failure to a specific part of the request. Record the exact probe and where it ran so someone else can reproduce the result.
