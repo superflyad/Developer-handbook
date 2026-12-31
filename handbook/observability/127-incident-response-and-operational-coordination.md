@@ -276,7 +276,7 @@ Psychological safety is operationally useful. Responders must be able to report 
 
 Use a private side channel only for genuinely sensitive material. Hidden technical decisions fragment the shared picture.
 
-## 16. Hand off state, not just a meeting
+## 16. Hand off state, not just a meeting {#16-hand-off-state-not-just-a-meeting}
 
 Long incidents require rotation. A handoff should transfer:
 
