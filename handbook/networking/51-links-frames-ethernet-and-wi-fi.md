@@ -66,9 +66,11 @@ Wi-Fi throughput is not the displayed link rate. Protocol overhead, contention, 
 
 ## 7. MTU bounds the network-layer payload
 
-An interface MTU is the largest network-layer packet the link exposes without requiring a different handling path. Standard Ethernet commonly carries a 1500-byte IP payload, but tunnels, PPP links, VPNs, cloud overlays, and deliberately configured jumbo frames can use other values.
+An IP interface's MTU is the largest IP packet it can carry over that link without fragmentation. It counts the IP header and payload. Standard Ethernet commonly supports an IP packet of 1500 bytes, and tunnels, PPP links, VPNs, cloud overlays, and configured jumbo frames can use other values.
 
-Every hop on a path has a constraint. IPv6 routers do not fragment transit packets; endpoints rely on Path MTU Discovery. IPv4 has different fragmentation behavior, but relying on in-path fragmentation is fragile. If required control messages are filtered, small requests may work while larger transfers stall.
+For an illustration, take a path MTU of 1500 bytes and a UDP datagram. With a 20-byte IPv4 header and an 8-byte UDP header, the datagram can carry up to 1472 bytes of application data without fragmentation. With a 40-byte IPv6 header and no extension headers, that budget is 1452 bytes. Extra headers or a smaller path MTU reduce the budget.
+
+Every hop on a path has a constraint. IPv6 routers leave fragmentation to the source. Endpoints can use Path MTU Discovery or choose a packet size known to work on the path. IPv4 permits fragmentation in cases where IPv6 routers would report a packet that is too big. If required discovery feedback is filtered, small requests may work while larger transfers stall.
 
 Do not “fix” suspected MTU trouble by raising every interface. All participating links must support the chosen frame size, and a locally accepted configuration does not prove end-to-end support.
 
@@ -153,7 +155,28 @@ It prevents application teams from chasing local media faults and network teams 
 
 ## Practical Observation
 
-Choose one interface you own. Record its type, link state, MTU, addresses, and receive/transmit counters. Generate one harmless request to a known service, record the counter deltas, and explain which observations prove only local-link activity. Do not change interface, VLAN, speed, duplex, or Wi-Fi settings.
+On Windows, replace `Wi-Fi` with the name of one active adapter you can inspect. Sample during a quiet period, then repeat during a known request that uses the same adapter.
+
+```powershell
+$adapter = Get-NetAdapter -Name 'Wi-Fi' -ErrorAction Stop
+$adapter | Select-Object Name, Status, LinkSpeed
+Get-NetIPInterface -InterfaceIndex $adapter.ifIndex -ErrorAction Stop |
+    Select-Object AddressFamily, ConnectionState, NlMtu
+
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$before = Get-NetAdapterStatistics -Name $adapter.Name -ErrorAction Stop
+Start-Sleep -Seconds 5
+$after = Get-NetAdapterStatistics -Name $adapter.Name -ErrorAction Stop
+[pscustomobject]@{
+    Seconds = [math]::Round($clock.Elapsed.TotalSeconds, 2)
+    ReceivedBytes = $after.ReceivedBytes - $before.ReceivedBytes
+    SentBytes = $after.SentBytes - $before.SentBytes
+    ReceiveErrors = $after.ReceivedPacketErrors - $before.ReceivedPacketErrors
+    SendErrors = $after.OutboundPacketErrors - $before.OutboundPacketErrors
+}
+```
+
+Use `NlMtu` for the IP packet size on that interface. The byte and error deltas cover the whole adapter, including unrelated traffic. Correlate any changes with the request's timestamp and result. Begin a new interval if the interface restarted or its counters reset.
 
 ## Looking Ahead
 
@@ -162,6 +185,9 @@ Links deliver frames locally. Chapter 52 introduces IPv4 and IPv6 addresses and 
 ## References
 
 - [RFC 894: IP over Ethernet](https://www.rfc-editor.org/rfc/rfc894)
+- [RFC 768: UDP header](https://www.rfc-editor.org/rfc/rfc768)
 - [RFC 8200: Internet Protocol, Version 6](https://www.rfc-editor.org/rfc/rfc8200)
+- [RFC 8899: Link and path MTU](https://www.rfc-editor.org/rfc/rfc8899.html#section-2)
 - [IEEE 802.1: Bridging and Management](https://www.ieee802.org/1/)
 - [Linux Kernel: Ethernet Bridging](https://docs.kernel.org/networking/bridge.html)
+- [Microsoft: Network adapter statistics](https://learn.microsoft.com/en-us/powershell/module/netadapter/get-netadapterstatistics)

@@ -208,6 +208,46 @@ Distributed systems make perfect control impossible. Traffic, cache state, backg
 
 “One variable” refers to the causal question, not literal immobility. A configuration change may necessarily restart a process; the restart is a confounder that needs a control or acknowledgment.
 
+### Practice: check workload mix before attributing a regression
+
+An alert fires when the proportion of writes under 500 ms falls after a release. The dashboard combines interactive single-task writes and import writes. Before comparing the two versions, propose a prediction for each hypothesis. A workload-mix shift predicts that the overall indicator can move while the two operation rates stay stable. A slowdown in the new build should be detectable within comparable operations, if the samples are large enough.
+
+Run the Python 3 fixture. Rows contain eligible writes and writes under the threshold. Both periods have the same total write count.
+
+```python
+from fractions import Fraction
+
+
+before = {"interactive": (10_000, 9_950), "import": (1_000, 950)}
+after = {"interactive": (1_000, 995), "import": (10_000, 9_500)}
+
+
+def overall(population):
+    return Fraction(
+        sum(good for _, good in population.values()),
+        sum(total for total, _ in population.values()),
+    )
+
+
+def by_operation(population):
+    return {operation: Fraction(good, total) for operation, (total, good) in population.items()}
+
+
+assert by_operation(before) == by_operation(after)
+before_total = sum(total for total, _ in before.values())
+after_at_before_mix = sum(
+    Fraction(total, before_total) * by_operation(after)[operation]
+    for operation, (total, _) in before.items()
+)
+assert after_at_before_mix == overall(before)
+assert overall(after) < overall(before)
+print(f"Before {float(overall(before)):.2%}; after {float(overall(after)):.2%}.")
+```
+
+The overall result falls from 99.09% to 95.41% as import writes become a larger share. At the old mix, the new period's rates yield the old overall value. The alert still identifies a real decline for the observed workload. These measurements explain that decline in the fixture without establishing how the new build performs on the same requests at the same load.
+
+Choose the next test by matching operation, payload size, cell, and load across control and candidate before comparing dependency phases. Check whether import volume is expected and what effect the new mix has on the interactive journey. [Google SRE's troubleshooting method](https://sre.google/sre-book/effective-troubleshooting/) explains how to test predictions with independent observations and controlled changes.
+
 ## 13. Use binary search over ordered spaces
 
 When candidates have an order and a reliable pass/fail test, divide the space:
@@ -250,6 +290,46 @@ Not seeing evidence is useful only when the evidence would reliably appear:
 Ask the counterfactual: **If this hypothesis were true, how likely is this measurement to observe it?** A low-sensitivity instrument cannot refute much.
 
 Record missing evidence and telemetry limitations as findings. Observability gaps are often part of the corrective work.
+
+### Practice: reconcile missing trace evidence before ranking a cause
+
+The gateway observed four failed requests. A database span exists for one, and the others have no database span in the retrieved dataset. Predict which failures you can place before database execution and which ones still have uncertain paths.
+
+Run the Python 3 fixture. The gateway request IDs provide the failed-request population. Phase records come from a separate trace or structured-event query within the same interval.
+
+```python
+failed_requests = {"r1", "r2", "r3", "r4"}
+measured_phases = {
+    "r1": {"admitted", "database_span_started"},
+    "r2": {"admission_rejected"},
+    "r3": {"gateway_entered"},
+}
+
+
+def classify(phases):
+    if "database_span_started" in phases:
+        return "database observed"
+    if "admission_rejected" in phases:
+        return "rejected before database"
+    return "path uncertain"
+
+
+results = {
+    request_id: classify(measured_phases.get(request_id, set()))
+    for request_id in sorted(failed_requests)
+}
+assert list(results.values()) == [
+    "database observed",
+    "rejected before database",
+    "path uncertain",
+    "path uncertain",
+]
+print(results)
+```
+
+The observed database span establishes that `r1` reached the instrumented database call boundary. It does not locate the fault by itself. The named admission rejection and the known call graph place `r2` before that boundary. The partial trace for `r3` and the absent trace for `r4` leave those paths uncertain. Keep all four in the incident denominator. Sampling, propagation gaps, and loss can all account for absent phase evidence.
+
+For the next test, select a bounded cohort with an independent server-side admission outcome and record trace coverage. Compare a failed request with a successful request of the same operation, version, and load before changing the dependency. [Google SRE's troubleshooting chapter](https://sre.google/sre-book/effective-troubleshooting/) describes testing predictions with observed system state and controlled experiments. [Chapter 122](122-traces-profiles-and-causal-context.md) covers sampling and partial traces.
 
 ## 16. Update confidence without fake precision
 
