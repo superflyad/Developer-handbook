@@ -231,6 +231,39 @@ A deletion workflow needs:
 
 Test deletion after schema changes and new integrations. If the team cannot enumerate copies, it cannot prove completion.
 
+### Practice: check a restore against the deletion journal
+
+A backup includes a tenant that was later deleted. The restore creates an isolated candidate with two tenants, and the service has a separately retained deletion journal. Its product policy requires reconciling that journal before making restored data readable. Predict which tenants may be published when the last deletion applied by the restore is behind the current journal watermark.
+
+The Python 3 fixture uses tenant identifiers and deletion markers only. It reports readiness for the declared cutoff and keeps restoring data separate from publishing it.
+
+```python
+def publishable_tenants(snapshot_ids, journal, applied_through, required_through):
+    if applied_through < required_through:
+        return None
+    removed = {tenant for revision, tenant in journal if revision <= applied_through}
+    return snapshot_ids - removed
+
+
+snapshot_ids = {"blue", "green"}
+deletions = [(31, "blue")]
+current_cutoff = 42
+
+assert publishable_tenants(snapshot_ids, deletions, 30, current_cutoff) is None
+assert publishable_tenants(snapshot_ids, deletions, 42, current_cutoff) == {"green"}
+
+# Another authorized deletion arrives before the service opens reads.
+deletions.append((43, "green"))
+current_cutoff = 43
+assert publishable_tenants(snapshot_ids, deletions, 42, current_cutoff) is None
+assert publishable_tenants(snapshot_ids, deletions, 43, current_cutoff) == set()
+print("Only reconciled tenants can be published at the declared cutoff.")
+```
+
+A missing watermark blocks all publication even when some restored tenants would otherwise be safe. A successfully reconciled result may contain zero publishable tenants, which is distinct from an unresolved restore. A real restore has to apply each authorized deletion across the declared readers, derived copies, and reload path, and prove that its watermark covers a complete journal interval. Transfer control from restore to live processing with a handoff that preserves later deletions.
+
+[Google SRE's data integrity chapter](https://sre.google/sre-book/data-integrity/) discusses checking recovery at the user-visible boundary. This fixture relies on a declared product retention policy and provides no evidence about physical erasure or later backup expiration.
+
 ## 15. Model abuse of valid features
 
 Not every harmful action exploits a technical vulnerability. An authenticated user may automate invitations, scrape shared content, spam notifications, enumerate organizations, or use exports to harass people. Abuse cases examine valid functions used at unintended scale, sequence, target, or purpose.
