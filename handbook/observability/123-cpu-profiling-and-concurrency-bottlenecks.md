@@ -166,6 +166,52 @@ Compare total CPU seconds, completed operations, and samples per operation as we
 
 If throughput is unconstrained, a faster version may use the same CPU while completing more work. That is an improvement visible in CPU per good operation, not necessarily lower utilization.
 
+### Practice: profile the same operation with two clocks
+
+A request appears slow in an elapsed-time profile. It performs a short calculation and then waits for another component. Predict how the wait and the calculation will appear when the profile instead measures CPU time used by the current thread.
+
+Run this fixture with CPython 3.11 or later on a platform that supports `time.thread_time`. It uses an explicit timer for each pass and the same workload in both.
+
+```python
+import cProfile
+import pstats
+import time
+
+
+def calculate():
+    return sum(number % 97 for number in range(450_000))
+
+
+def wait_for_result():
+    time.sleep(0.16)
+
+
+def workload():
+    score = calculate()
+    wait_for_result()
+    return score
+
+
+def profile(timer):
+    profiler = cProfile.Profile(timer=timer)
+    result = profiler.runcall(workload)
+    entries = pstats.Stats(profiler).get_stats_profile().func_profiles
+    return result, entries["calculate"].cumtime, entries["wait_for_result"].cumtime
+
+
+elapsed = profile(time.perf_counter)
+cpu = profile(time.thread_time)
+assert elapsed[0] == cpu[0]
+assert elapsed[2] >= 0.1
+assert elapsed[2] > cpu[2]
+print(f"Elapsed seconds: calculate={elapsed[1]:.3f}, wait={elapsed[2]:.3f}")
+print(f"Thread CPU seconds: calculate={cpu[1]:.3f}, wait={cpu[2]:.3f}")
+```
+
+The wait accumulates elapsed time while using little thread CPU. The calculation remains visible in both readings, with exact times affected by runtime overhead, timer resolution, and scheduling. The profiles measure separate executions with different instrumentation costs. To quantify off-CPU time, collect the two clocks around the same unprofiled execution before comparing their elapsed intervals. A slow dependency often calls for a latency, queue, or blocked-time investigation before changing local computation. Conversely, a hot CPU profile tells you where the measured thread runs. Use a separate workload measurement to decide whether a change improves the user-facing latency or throughput.
+
+[Python's timing documentation](https://docs.python.org/3.14/library/time.html#time.thread_time) defines the two clocks. Its [profiling documentation](https://docs.python.org/3.14/library/profile.html#using-a-custom-timer) describes explicit timer choice and the meaning of cumulative time. The fixture's sleep stands in for a known wait. A real elapsed profile alone cannot identify the waiting resource.
+
 ## 11. Confirm CPU saturation
 
 High CPU utilization alone is not proof of a CPU bottleneck. Look for:

@@ -211,6 +211,56 @@ Plot post-release resource value against cumulative completed work and cycle num
 
 Repeat enough cycles to distinguish a high-water mark from continuing slope. Preserve the same input and lifecycle point.
 
+### Practice: distinguish transient allocation from retained growth
+
+An attachment-preview worker allocates a buffer per preview. A high allocation peak makes both a healthy worker and a retaining worker look expensive on a heap chart. Predict the current traced bytes after each of two equal batches, first when buffers are discarded and then when they are kept in a cache.
+
+Run this CPython 3.10 or later fixture. The checkpoints occur after a batch returns, when its last local buffer is out of scope.
+
+```python
+import tracemalloc
+
+
+page_size = 128 * 1024
+batch_size = 8
+
+
+def process_batch(first_id, keep, cache):
+    for page_id in range(first_id, first_id + batch_size):
+        buffer = bytearray(page_size)
+        if keep:
+            cache[page_id] = buffer
+
+
+def measure(keep):
+    cache = {}
+    tracemalloc.start()
+    try:
+        process_batch(0, keep, cache)
+        after_first, _ = tracemalloc.get_traced_memory()
+        process_batch(batch_size, keep, cache)
+        after_second, peak = tracemalloc.get_traced_memory()
+        cache.clear()
+        after_clear, _ = tracemalloc.get_traced_memory()
+        return after_first, after_second, peak, after_clear
+    finally:
+        tracemalloc.stop()
+
+
+discarded = measure(keep=False)
+retained = measure(keep=True)
+assert discarded[1] < page_size <= discarded[2]
+assert retained[1] - retained[0] >= batch_size * page_size
+assert retained[1] - retained[3] >= 2 * batch_size * page_size
+print(f"Discarded current/peak: {discarded[1]}/{discarded[2]} bytes")
+print(f"Retained current after batches: {retained[0]}/{retained[1]} bytes")
+print(f"Retained current after clear: {retained[3]} bytes")
+```
+
+A worker can reach a noticeable peak while retaining little at the request boundary. The retaining case grows by at least one batch of buffer capacity between checkpoints, and releasing the cache removes that traced retention. Use a snapshot or allocation-site profile to narrow the allocation path, then inspect the owner that keeps the objects reachable. In this fixture the owner is known.
+
+[`tracemalloc`](https://docs.python.org/3/library/tracemalloc.html#tracemalloc.get_traced_memory) reports the size of traced Python allocations. It does not report process resident memory or all memory managed outside Python's allocators. If resident memory and the tracked heap diverge, compare allocator and kernel observations as described in [Chapter 44](../operating-systems/44-virtual-memory-and-process-address-spaces.md).
+
 ## 13. Track file descriptors and handles as memory-adjacent resources
 
 Files, sockets, pipes, event objects, processes, threads, registry keys, and runtime handles have independent limits and often retain kernel plus user-space state. Symptoms include connection failures, inability to open files, memory growth, or stalled cleanup.
