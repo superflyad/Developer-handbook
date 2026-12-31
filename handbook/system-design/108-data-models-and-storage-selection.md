@@ -430,6 +430,60 @@ A safe sequence is:
 
 Throttle backfills by source health, replica lag, lock impact, queue growth, and business latency. A fast migration that causes an outage is not efficient.
 
+### Practice: keep an old backfill from overwriting a newer row
+
+The task store adds a normalized title for search. The original title remains authoritative during the migration. A backfill reads revision 17, then a live writer changes the title and advances the row to revision 18. Predict what happens when the old backfill tries to save its computed value.
+
+Run this Python 3.12 or later exercise with a disposable SQLite database. It makes the scheduled steps explicit so you can test the same interleaving every time.
+
+```python
+from contextlib import closing
+import sqlite3
+
+
+def fill_title(db, task_id, observed_title, observed_revision):
+    return db.execute(
+        """
+        UPDATE tasks
+        SET normalized_title = ?
+        WHERE task_id = ? AND revision = ? AND normalized_title IS NULL
+        """,
+        (observed_title.strip().casefold(), task_id, observed_revision),
+    ).rowcount
+
+
+with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
+    db.execute(
+        "CREATE TABLE tasks (task_id INTEGER PRIMARY KEY, title TEXT, revision INTEGER)"
+    )
+    db.execute("INSERT INTO tasks VALUES (7, 'Draft', 17)")
+    db.execute("ALTER TABLE tasks ADD COLUMN normalized_title TEXT")
+    snapshot = db.execute(
+        "SELECT task_id, title, revision FROM tasks WHERE task_id = 7"
+    ).fetchone()
+
+    db.execute(
+        "UPDATE tasks SET title = ?, revision = 18, normalized_title = NULL WHERE task_id = 7",
+        ("Release Notes",),
+    )
+    assert fill_title(db, *snapshot) == 0
+    assert db.execute("SELECT normalized_title FROM tasks").fetchone() == (None,)
+
+    fresh = db.execute(
+        "SELECT task_id, title, revision FROM tasks WHERE task_id = 7"
+    ).fetchone()
+    assert fill_title(db, *fresh) == 1
+    assert fill_title(db, *fresh) == 0
+    assert db.execute("SELECT title, revision, normalized_title FROM tasks").fetchone() == (
+        "Release Notes", 18, "release notes"
+    )
+    print("Stale work discarded; the current revision was backfilled once.")
+```
+
+The revision predicate rejects the old computation even though the destination is still empty. The null predicate lets a second attempt recognize a completed fill at the same revision. After a zero-row update, inspect fresh state to distinguish a version change, completed work, and a missing row. Before cutting reads over, reconcile rows still pending and ensure every live writer updates the derived value or marks it pending in the same write.
+
+[SQLite's ADD COLUMN](https://www.sqlite.org/lang_altertable.html#altertabaddcol) and [UPDATE](https://www.sqlite.org/lang_update.html) documentation describe the two database operations. The guards rely on an authoritative revision that changes when the source value changes. A production backfill also needs checkpointing and throttling against the online workload.
+
 ## 23. Match the task system to a small storage portfolio
 
 For the task system, one defensible initial model is:
