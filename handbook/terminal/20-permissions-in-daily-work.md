@@ -384,6 +384,46 @@ Use Bash as an ordinary user on a Linux or macOS filesystem that enforces Unix m
 
 With ordinary mode bits, the listing shows a `700` directory and a `600` file. After search permission is removed, `ls -1` can still list `report.txt`, but opening that name fails. Restoring search permission lets you read the known file even after directory read permission is removed. If either result differs, check the effective identity, ACLs, and filesystem behavior before drawing a conclusion from the mode alone.
 
+### Practice: inspect a read-only mode change on a disposable file
+
+A portable script calls `chmod` and sees a mode change in the result. Find out which state it changed on the local platform. This Python 3.11+ fixture creates and restores a temporary file.
+
+```python
+import os
+import stat
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    sample = Path(directory) / "fixture.txt"
+    sample.write_text("example", encoding="utf-8")
+    os.chmod(sample, 0o644)
+
+    def observe():
+        properties = sample.stat()
+        write_bit = bool(properties.st_mode & stat.S_IWUSR)
+        if os.name == "nt":
+            readonly = bool(properties.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+            return write_bit, readonly
+        return write_bit,
+
+    starting = observe()
+    try:
+        os.chmod(sample, 0o444)
+        read_only = observe()
+        assert read_only[0] is False
+        if os.name == "nt":
+            assert starting == (True, False) and read_only == (False, True)
+    finally:
+        os.chmod(sample, 0o644)
+
+    restored = observe()
+    assert restored == starting
+    print("before", starting, "read-only", read_only, "restored", restored)
+```
+
+The Windows tuple records the write bit reported by Python and the native read-only attribute. The POSIX tuple records the observed owner-write bit only. Verify effective access with the owning identity and the actual permissions mechanism when reviewing a shared file. Python documents which `chmod` changes are supported by [its Windows implementation](https://docs.python.org/3.14/library/os.html#os.chmod).
+
 ## References
 
 - [POSIX chmod](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/chmod.html)
