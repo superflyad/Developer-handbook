@@ -991,6 +991,22 @@ Each design chapter must show competing options and failure consequences, not on
 
 Part X turns uncertainty into evidence. It moves from reproducible debugging through telemetry and profiling to incident response, learning, and a complete cross-layer investigation.
 
+### Choose the next observation in an investigation
+
+Pick the row that matches your evidence gap. Keep the comparison scope, result, and remaining uncertainty so another engineer can continue without repeating the same checks.
+
+| If you see | Start here | Record before moving on |
+| --- | --- | --- |
+| A regression appears only in aggregate | [Hypothesis testing](handbook/observability/118-debugging-as-hypothesis-testing.md) and [SLIs and histograms](handbook/observability/121-metrics-slis-slos-and-actionable-alerts.md) | Matched operation populations, eligible counts, and telemetry coverage |
+| A report fails but a small repro behaves differently | [Minimal cases](handbook/observability/119-reproducing-failures-and-building-minimal-cases.md) | A failure-specific oracle, a valid reduced input, and a known passing comparison |
+| Event order or cross-service causality is unclear | [Log timestamps](handbook/observability/120-logs-and-structured-events.md) and [trace context](handbook/observability/122-traces-profiles-and-causal-context.md) | Source and observation clocks, the evidence cutoff, and the relationship between operations |
+| Latency or resource use grows under stable input | [CPU and concurrency](handbook/observability/123-cpu-profiling-and-concurrency-bottlenecks.md), [memory](handbook/observability/124-memory-allocation-and-resource-leak-diagnosis.md), and [I/O and database performance](handbook/observability/125-io-network-and-database-performance.md) | The first resource or queue that changes at a matched lifecycle point |
+| A load test appears healthy at a high requested rate | [Load testing and capacity](handbook/observability/126-load-testing-capacity-planning-and-failure-injection.md) | Intended, started, missed, and completed work, alongside latency for work that ran |
+| Impact has fallen during an active incident | [Incident coordination](handbook/observability/127-incident-response-and-operational-coordination.md) and [the cross-layer investigation](handbook/observability/129-a-complete-cross-layer-engineering-investigation.md) | The current action owner, the affected cohorts, and the evidence still required to resolve |
+| A fix merged after the incident | [Post-incident learning](handbook/observability/128-post-incident-learning-and-continuous-improvement.md) | A matched rehearsal outcome and a separate record of adoption in the intended scope |
+
+When the next observation narrows the scope, return to the matching row for that narrower question. Use the cross-layer investigation to assemble a single handoff from those observations.
+
 ### Phase 1: Reproduction and observability
 
 #### Chapter 118: Debugging as Hypothesis Testing
