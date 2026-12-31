@@ -244,6 +244,41 @@ Design recovery before tightening access. A policy that prevents authorized roll
 
 [Identity Before Authority](#identity-before-authority), [Failure Containment](#failure-containment), and [Explicit State and Ownership](#explicit-state-and-ownership).
 
+### Practice: verify a read-only connection
+
+A report consumer needs to read a database. Verify both sides of the grant by reading the intended record and attempting a write with the same connection. This Python 3.11+ fixture creates its own SQLite database in a temporary directory.
+
+```python
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    database = Path(directory) / "report state.db"
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("CREATE TABLE reports (report_id TEXT, state TEXT)")
+        writer.execute("INSERT INTO reports VALUES (?, ?)", ("r17", "ready"))
+        writer.commit()
+
+    uri = database.resolve().as_uri() + "?mode=ro"
+    query = "SELECT state FROM reports WHERE report_id = ?"
+    with closing(sqlite3.connect(uri, uri=True)) as reporter:
+        assert reporter.execute(query, ("r17",)).fetchone() == ("ready",)
+        try:
+            reporter.execute("UPDATE reports SET state = ?", ("archived",))
+        except sqlite3.OperationalError as error:
+            assert error.sqlite_errorcode == sqlite3.SQLITE_READONLY, error
+            print(error.sqlite_errorname)
+        else:
+            raise AssertionError("the reporting connection allowed a write")
+
+    with closing(sqlite3.connect(uri, uri=True)) as verifier:
+        assert verifier.execute(query, ("r17",)).fetchone() == ("ready",)
+```
+
+[SQLite documents the `mode=ro` URI option](https://sqlite.org/uri.html) for the database opened by that connection. The positive and negative checks exercise the same principal or connection choice in a least-privilege review. Here the restriction belongs to this connection. If the reporting process needs to lack filesystem write access or a database server's write privileges, test those controls independently using the identity it will actually run as. See [Identity, Authentication, Authorization, and Permissions](../foundations/07-identity-authentication-authorization-and-permissions.md) for the boundary to name in that test.
+
 ## Identity Before Authority
 
 ### Intent
