@@ -396,14 +396,14 @@ Asymmetric routing is not always invalid, but stateful devices and NAT translati
 
 ## 24. Practical model: validate an address and route plan
 
-This standard-library lab validates a dual-stack, two-AZ plan locally. It checks containment, overlap, IPv4 headroom, the chapter's `/64` IPv6 convention, explicit tier defaults, multi-AZ placement, and same-AZ NAT routing. It does not call AWS or model packet filters.
+This standard-library lab validates a dual-stack, two-AZ plan locally. It checks subnet allocation, default-route entries, zonal NAT placement, and longest-prefix selection. It separates what the route table declares from the selected route for a particular destination. The model uses one static CIDR entry per destination prefix and leaves prefix lists, propagated routes, and packet filtering to separate checks.
 
 Save as `test_vpc_plan.py`:
 
 ```python
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from ipaddress import ip_address, ip_network, IPv4Network, IPv6Network
 import unittest
 
@@ -412,6 +412,11 @@ import unittest
 class Route:
     destination: str
     target: str
+    state: str = "active"
+
+    def __post_init__(self) -> None:
+        if self.state not in {"active", "blackhole"}:
+            raise ValueError(f"unsupported route state: {self.state}")
 
     @property
     def network(self) -> IPv4Network | IPv6Network:
@@ -423,12 +428,22 @@ class RouteTable:
     name: str
     routes: tuple[Route, ...]
 
-    def target_for(self, destination: str) -> str | None:
+    def __post_init__(self) -> None:
+        prefixes = {route.network for route in self.routes}
+        if len(prefixes) != len(self.routes):
+            raise ValueError(f"{self.name} has duplicate destinations in the static route model")
+
+    def route_for(self, destination: str) -> Route | None:
         address = ip_address(destination)
-        matches = [route for route in self.routes if address in route.network]
-        if not matches:
-            return None
-        return max(matches, key=lambda route: route.network.prefixlen).target
+        matches = (route for route in self.routes if address in route.network)
+        return max(matches, key=lambda route: route.network.prefixlen, default=None)
+
+    def default_route(self, version: int) -> Route | None:
+        return next(
+            (route for route in self.routes
+             if route.network.version == version and route.network.prefixlen == 0),
+            None,
+        )
 
 
 @dataclass(frozen=True)
@@ -468,7 +483,9 @@ class VpcPlan:
         for index, subnet in enumerate(self.subnets):
             network4 = subnet_v4[index]
             network6 = subnet_v6[index]
-            if not network4.subnet_of(v4) or not network6.subnet_of(v6):
+            if network4.version != 4 or not 16 <= network4.prefixlen <= 28:
+                raise ValueError(f"{subnet.name} needs an IPv4 prefix from /16 through /28")
+            if network6.version != 6 or not network4.subnet_of(v4) or not network6.subnet_of(v6):
                 raise ValueError(f"{subnet.name} falls outside the VPC")
             if network6.prefixlen != 64:
                 raise ValueError(f"{subnet.name} violates the /64 IPv6 convention")
@@ -480,8 +497,12 @@ class VpcPlan:
                 raise ValueError(f"{subnet.name} lacks a route table")
 
             table = tables[subnet.route_table]
-            ipv4_default = table.target_for("198.51.100.10")
-            ipv6_default = table.target_for("2001:4860:4860::8888")
+            default4 = table.default_route(4)
+            default6 = table.default_route(6)
+            if any(route is not None and route.state == "blackhole" for route in (default4, default6)):
+                raise ValueError(f"{subnet.name} has a blackhole default")
+            ipv4_default = default4.target if default4 else None
+            ipv6_default = default6.target if default6 else None
             if subnet.tier == "public":
                 if ipv4_default != "igw" or ipv6_default != "igw":
                     raise ValueError(f"{subnet.name} lacks public defaults")
@@ -494,7 +515,7 @@ class VpcPlan:
                     raise ValueError(f"{subnet.name} lacks IPv6 egress-only route")
             elif subnet.tier == "isolated":
                 if ipv4_default is not None or ipv6_default is not None:
-                    raise ValueError(f"{subnet.name} is not isolated")
+                    raise ValueError(f"{subnet.name} has a default route in the isolated tier")
             else:
                 raise ValueError(f"unknown tier: {subnet.tier}")
 
@@ -562,7 +583,45 @@ class VpcPlanTests(unittest.TestCase):
                 Route("10.42.48.0/24", "eni-inspection"),
             ),
         )
-        self.assertEqual("eni-inspection", table.target_for("10.42.48.10"))
+        self.assertEqual(Route("10.42.48.0/24", "eni-inspection"), table.route_for("10.42.48.10"))
+
+    def test_more_specific_blackhole_remains_the_selected_route(self) -> None:
+        unavailable = Route("198.51.100.0/24", "nat-retired", state="blackhole")
+        table = RouteTable("app", (Route("0.0.0.0/0", "nat-a"), unavailable))
+        self.assertEqual(unavailable, table.route_for("198.51.100.10"))
+        self.assertEqual(Route("0.0.0.0/0", "nat-a"), table.route_for("203.0.113.10"))
+
+    def test_host_routes_cannot_stand_in_for_default_entries(self) -> None:
+        plan = complete_plan()
+        fake_public = RouteTable(
+            "public-a",
+            (
+                Route("10.42.0.0/16", "local"),
+                Route("2001:db8:1234:1a00::/56", "local"),
+                Route("198.51.100.10/32", "igw"),
+                Route("2001:db8::1/128", "igw"),
+            ),
+        )
+        self.assertIsNotNone(fake_public.route_for("198.51.100.10"))
+        self.assertIsNone(fake_public.default_route(4))
+        broken = replace(plan, route_tables=(fake_public, *plan.route_tables[1:]))
+        with self.assertRaisesRegex(ValueError, "public defaults"):
+            broken.validate()
+
+    def test_blackhole_default_cannot_satisfy_a_tier(self) -> None:
+        plan = complete_plan()
+        first, *remaining = plan.route_tables
+        entries = tuple(
+            replace(route, state="blackhole") if route.destination == "0.0.0.0/0" else route
+            for route in first.routes
+        )
+        broken = replace(plan, route_tables=(replace(first, routes=entries), *remaining))
+        with self.assertRaisesRegex(ValueError, "blackhole default"):
+            broken.validate()
+
+    def test_duplicate_destinations_need_a_different_route_model(self) -> None:
+        with self.assertRaisesRegex(ValueError, "duplicate destinations"):
+            RouteTable("ambiguous", (Route("0.0.0.0/0", "nat-a"), Route("0.0.0.0/0", "nat-b")))
 
     def test_cross_az_nat_is_rejected(self) -> None:
         plan = complete_plan()
@@ -614,6 +673,8 @@ Run it:
 ```bash
 python -m unittest -v test_vpc_plan.py
 ```
+
+Check the defaults directly as `0.0.0.0/0` and `::/0`, then check the selected route for each destination that matters. A narrower selected route can be in `blackhole` state because its target is unavailable. In that case, record the unavailable target and its prefix as the failure evidence. A successful lookup for a different destination cannot establish that this flow has a path. [AWS route priority](https://docs.aws.amazon.com/vpc/latest/userguide/route-tables-priority.html) · [EC2 route state](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Route.html).
 
 The IPv6 ranges use the documentation prefix `2001:db8::/32` and are examples only. Replace every range, AZ, capacity estimate, and route target with an approved plan before implementation. Validate actual AWS state separately through read-only inventory and reviewed infrastructure code.
 
