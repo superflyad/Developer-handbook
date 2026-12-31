@@ -141,7 +141,7 @@ docker run --publish 0.0.0.0:8080:80 example/image
 
 Quoting the bracketed IPv6 form prevents shell interpretation and makes address boundaries clear.
 
-A loopback bind is useful for local development and host-local proxies. It is not an authentication mechanism. Review engine version, forwarding behavior, firewall integration, and any surrounding virtual machine or cloud network policy.
+A loopback bind is useful for local development and host-local proxies. Keep application authentication in place and review forwarding and firewall policy. Docker documents that releases older than 28.0.0 could expose localhost-published ports to other hosts on the same link.
 
 ## 9. Port publication is implemented with host policy
 
@@ -353,76 +353,95 @@ Treat inspection output as potentially sensitive: it can reveal topology, intern
 
 ## 23. Safe engine lab: discover and publish one service
 
-On an approved disposable Docker-compatible engine, this Bash lab creates a unique bridge network, starts a read-only HTTP service, verifies scoped DNS from a peer, and confirms that Docker selected a loopback-only ephemeral host port:
+Run this Bash lab on a disposable local Docker Engine 28 or later with `curl` available on the engine host. Set `HANDBOOK_LAB_IMAGE` to an approved, locally cached image with `sh`, `httpd`, and `wget`, such as an official BusyBox image. An image may include BusyBox without all of its applets, so the lab checks its tools before making a network.
 
 ```bash
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-suffix="$RANDOM-$$"
-network="handbook-net-$suffix"
-server="handbook-api-$suffix"
-client="handbook-client-$suffix"
-image="alpine:3.21"
+image=${HANDBOOK_LAB_IMAGE:?set HANDBOOK_LAB_IMAGE to an approved local image}
+engine_version=$(docker version --format '{{.Server.Version}}')
+if [[ ! $engine_version =~ ^([0-9]+)\. ]] || (( BASH_REMATCH[1] < 28 )); then
+  printf 'This lab requires Docker Engine 28 or later\n' >&2
+  exit 64
+fi
+if ! docker run --rm --pull=never --network none --read-only --cap-drop ALL \
+    "$image" sh -c 'command -v httpd >/dev/null && command -v wget >/dev/null'; then
+  printf 'The local lab image must provide httpd and wget\n' >&2
+  exit 69
+fi
+network=''
+server=''
 
 cleanup() {
-  docker rm --force "$server" "$client" >/dev/null 2>&1 || true
-  docker network rm "$network" >/dev/null 2>&1 || true
+  if [[ -n $server ]]; then
+    docker rm --force "$server" >/dev/null 2>&1 || true
+  fi
+  if [[ -n $network ]]; then
+    docker network rm "$network" >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
 
-docker network create "$network" >/dev/null
+created_network=$(docker network create "handbook-net-$RANDOM-$$") || exit "$?"
+network=$created_network
 
-docker run --detach \
-  --name "$server" \
+started_server=$(docker run --detach --rm --pull=never \
   --network "$network" \
   --network-alias api \
   --publish 127.0.0.1::8080 \
   --read-only \
-  --tmpfs /www:rw,nosuid,nodev,noexec,size=1m \
+  --tmpfs /www:rw,nosuid,nodev,noexec,size=1m,mode=1777 \
+  --user 65532:65532 \
   --cap-drop ALL \
   --security-opt no-new-privileges \
   "$image" sh -c '
     printf "network-path-ok\n" > /www/index.html
     exec httpd -f -p 8080 -h /www
-  ' >/dev/null
+  ') || exit "$?"
+server=$started_server
+printf 'network-id=%s\nserver-id=%s\n' "$network" "$server"
 
 body=""
-for attempt in $(seq 1 20); do
+for ((attempt = 1; attempt <= 10; attempt += 1)); do
   if body="$(
-    docker run --rm \
-      --name "$client" \
+    docker run --rm --pull=never \
       --network "$network" \
       --read-only \
       --cap-drop ALL \
       --security-opt no-new-privileges \
-      "$image" wget -qO- http://api:8080 2>/dev/null
+      "$image" wget -T 2 -qO- http://api:8080 2>/dev/null
   )"; then
     break
   fi
   sleep 0.25
 done
 
-test "$body" = "network-path-ok"
+if [[ $body != "network-path-ok" ]]; then
+  printf 'The peer did not receive the expected response\n' >&2
+  docker logs --tail 10 "$server" >&2 || true
+  exit 1
+fi
 
-published="$(docker port "$server" 8080/tcp)"
-case "$published" in
-  127.0.0.1:*) ;;
-  *)
-    printf 'unexpected publication: %s\n' "$published" >&2
-    exit 1
-    ;;
-esac
+published=$(docker port "$server" 8080/tcp)
+if [[ ! $published =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
+  printf 'unexpected publication: %s\n' "$published" >&2
+  exit 1
+fi
+host_body=$(curl --noproxy 127.0.0.1 --fail --silent --show-error --max-time 3 \
+  "http://$published/")
+test "$host_body" = "$body"
 
 docker network inspect "$network" \
   --format '{{range $id, $entry := .Containers}}{{$entry.Name}} {{end}}'
 printf 'peer endpoint: http://api:8080\n'
 printf 'host endpoint: http://%s\n' "$published"
+printf 'both paths returned %s\n' "$body"
 ```
 
-The peer uses the alias `api` and the container port. The host uses a loopback address and a runtime-selected host port. The lab intentionally does not bind to every host interface.
+The peer resolves `api` on the bridge and connects to the container port. The host makes a separate request through its loopback address and the engine-selected host port. Keep the contexts distinct: with a remote engine, the published loopback address belongs to that engine's host.
 
-The cleanup trap removes only uniquely named containers and the unique network. Pulling the image can leave a reusable local image; remove it separately only if your environment requires that cleanup. Pin an approved digest when supply-chain reproducibility matters.
+The cleanup trap removes the newly created server and network by their returned IDs. The short-lived peer containers are removed when they exit. No implicit image pull occurs.
 
 ## 24. Record a packet-path worksheet
 
@@ -519,5 +538,6 @@ One container can be reasoned about from a runtime command; a local system needs
 - [Docker Engine packet filtering and firewalls](https://docs.docker.com/engine/network/packet-filtering-firewalls/)
 - [Docker Engine host network driver](https://docs.docker.com/engine/network/drivers/host/)
 - [Docker CLI `docker network inspect`](https://docs.docker.com/reference/cli/docker/network/inspect/)
+- [BusyBox applet usage](https://busybox.net/downloads/BusyBox.html)
 - [Linux `network_namespaces(7)` manual page](https://man7.org/linux/man-pages/man7/network_namespaces.7.html)
 - [Linux `veth(4)` manual page](https://man7.org/linux/man-pages/man4/veth.4.html)

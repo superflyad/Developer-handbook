@@ -108,9 +108,9 @@ client:  If-None-Match: "revision-17"
 server:  304 Not Modified
 ```
 
-The `304` response tells the cache to reuse its stored representation with updated metadata; it is not an empty version of an ordinary `200` response.
+The `304` response carries metadata and no content. A cache that can match the validated stored response updates its metadata and uses the stored content to satisfy the request.
 
-`Cache-Control: no-store` asks caches not to store the response. `no-cache` allows storage but requires validation before reuse. `private` restricts reuse by shared caches. These directives are not interchangeable.
+A `Cache-Control: no-store` response directive prohibits cache storage. The unqualified `no-cache` response directive requires successful validation before reuse and permits storage if the other rules allow it. An unqualified `private` response directive prohibits storage by shared caches. A private cache can store the response if the other rules allow it.
 
 Cache keys and invalidation are application design. Personalized responses need correct authorization and cache controls. `Vary: *` prevents reuse, while an incomplete `Vary` can mix representations across request contexts.
 
@@ -192,7 +192,25 @@ It prevents duplicate effects, unnecessary origin work, incompatible clients, ca
 
 ## Practical Observation
 
-Use `curl --head` or an equivalent read-only client against a public documentation page you are authorized to access. Record the effective URI, status, `Content-Type`, cache directives, validators, and any redirect. Explain whether a cache may store and reuse the response; do not include cookie or authorization values in your notes.
+Observe a conditional GET before and after changing a file. Create a scratch directory with one file, `cache.txt`, containing a short line of text. Run this in that directory to serve the file on IPv4 loopback.
+
+```text
+python -m http.server 8000 --bind 127.0.0.1 --directory .
+```
+
+In another terminal, make a GET request. In Windows PowerShell, use `curl.exe` if `curl` resolves to a PowerShell alias.
+
+```text
+curl --include --max-time 5 --noproxy 127.0.0.1 http://127.0.0.1:8000/cache.txt
+```
+
+Expect `200 OK`, the file content, and a `Last-Modified` field. Copy that field's value exactly into the next command in place of the example date.
+
+```text
+curl --include --max-time 5 --noproxy 127.0.0.1 -H "If-Modified-Since: Wed, 01 Jan 2025 00:00:00 GMT" http://127.0.0.1:8000/cache.txt
+```
+
+Expect `304 Not Modified` with no response body. Wait at least a second, then change the file and repeat the conditional GET with the old timestamp. Expect `200 OK` and the new file content. You supplied the validator manually and can see how the origin responds to the validation request a cache would typically send. Stop the server with Ctrl+C when finished.
 
 ## Looking Ahead
 
@@ -206,3 +224,4 @@ HTTPS carries HTTP through a protected channel, but protection depends on crypto
 - [RFC 9113: HTTP/2](https://www.rfc-editor.org/rfc/rfc9113)
 - [RFC 9114: HTTP/3](https://www.rfc-editor.org/rfc/rfc9114)
 - [RFC 9205: Building Protocols with HTTP](https://www.rfc-editor.org/rfc/rfc9205)
+- [Python: Static HTTP server and `If-Modified-Since` support](https://docs.python.org/3/library/http.server.html#http.server.SimpleHTTPRequestHandler)

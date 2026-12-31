@@ -284,6 +284,50 @@ Run the following Bash exercise in a disposable repository. It gives a repeatabl
 
 `grep` returns 0 for the expected line and 1 for no match. The script maps a read error to 125 so bisect skips that revision. The first bad commit should be `Change default mode`, and `git bisect reset` should return to `Explain when mode is read`. If you stop the exercise before reset, return to the printed practice checkout and run `git bisect reset` there.
 
+### Practice: trace the revision that changed a default
+
+A teammate reports that the default retry limit changed. Searching for the setting's first introduction answers a different question from searching for edits to the assignment. Use Python 3.11+ with Git on `PATH` to create a temporary history and compare both results.
+
+```python
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+with TemporaryDirectory() as directory:
+    repo = Path(directory)
+    hooks = repo / "empty-hooks"
+    hooks.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Fixture Author",
+             "-c", "user.email=fixture@example.test", "-c", "commit.gpgSign=false",
+             "-c", f"core.hooksPath={hooks}", *args],
+            text=True, timeout=10,
+        ).strip()
+
+    git("init", "--quiet")
+    settings = repo / "settings.ini"
+    for content, change in (
+        ("retry_limit=3\n", "Introduce retry limit"),
+        ("retry_limit=1\n", "Lower default retry limit"),
+        ("retry_limit=1\nmode=worker\n", "Describe worker mode"),
+    ):
+        settings.write_text(content, encoding="utf-8")
+        git("add", "--", "settings.ini")
+        git("commit", "--quiet", "-m", change)
+
+    occurrences = git("log", "--format=%s", "-Sretry_limit", "--", "settings.ini")
+    changed_lines = git("log", "--format=%s", "-G^retry_limit=", "--", "settings.ini")
+    assert occurrences.splitlines() == ["Introduce retry limit"]
+    assert changed_lines.splitlines() == ["Lower default retry limit", "Introduce retry limit"]
+    print(occurrences)
+    print(changed_lines)
+```
+
+[Git documents `-S` as a search for a change in occurrence count and `-G` as a search over added or removed lines](https://git-scm.com/docs/git-log#Documentation/git-log.txt--Sltstringgt). Once you locate the candidate revision, run the same focused reproduction on the nearby snapshots. Use [the automation testing chapter](../automation/73-testing-linting-and-type-checking-automation.md) to separate the source-history finding from the behavior a user observes.
+
 ## Looking Ahead
 
 History is only as useful as the content it records. Chapter 28 defines the boundary between tracked source, ignored local state, generated artifacts, and cross-platform text normalization.
