@@ -138,7 +138,19 @@ Each chapter is implemented as a separate commit. Its commit includes the chapte
 
 ## Part III: Git Mastery
 
-Part III treats Git as a system for recording and integrating changes, not a collection of commands to memorize. The sequence starts with local state, then introduces shared history and integration, and ends with recovery and team practice.
+Part III teaches you to locate a change, predict which Git state an operation will update, and verify the result before sharing it. Start when you can navigate to a project directory, edit a scratch file, and check a command's exit status. Use Bash or Git Bash for the disposable exercises.
+
+### Choose a Git exercise
+
+| When you need to | Start with | Evidence to keep |
+| --- | --- | --- |
+| Find where an edit lives | [Working tree, index, and `HEAD`](handbook/git/25-the-working-tree-index-and-head.md) | The unstaged diff, staged diff, and current commit ID. |
+| Find when a regression appeared | [Reading history and investigating changes](handbook/git/27-reading-history-and-investigating-changes.md) | A repeatable test, one known-good commit, and one known-bad commit. |
+| Integrate an update from another developer | [Remotes and fetching](handbook/git/30-remotes-tracking-fetching-and-pushing.md) and [Merging and resolving conflicts](handbook/git/31-merging-and-resolving-conflicts.md) | The local and fetched tips, the resulting diff, and a passing behavior check. |
+| Recover work or undo a shared change | [Undoing changes and recovering work](handbook/git/33-undoing-changes-and-recovering-work.md) | Where the targeted change lives and whether other people may already depend on it. |
+| Keep two tasks active | [Worktrees and parallel development](handbook/git/35-worktrees-and-parallel-development.md) | Each checkout's path, branch, and status. |
+
+Finish with [A Complete Git Change Lifecycle](handbook/git/36-a-complete-git-change-lifecycle.md). Use the final graph and branch tips to explain where the change landed, how it was rolled back, and which check confirms the resulting state.
 
 ### Phase 1: Local state and history
 
@@ -244,6 +256,21 @@ Chapters 24–36 are drafted, one chapter per commit with its own table-of-conte
 ## Part IV: Filesystems and Operating Systems
 
 Part IV moves beneath shell commands into the operating-system mechanisms that give files, processes, and services their meaning. The sequence separates namespace from storage, then connects execution, resource management, startup, and access control across Linux, macOS, and Windows.
+
+### Choose the next operating-system observation
+
+Start on an operating system you can inspect. You should be comfortable naming an exact path, identifying a process, and capturing a command's result. For each exercise, write down what you expect to see and which observation would lead you to investigate a different layer.
+
+| When you see | Start with | Evidence to collect |
+| --- | --- | --- |
+| A full filesystem with little visible data | [Storage stack](handbook/operating-systems/38-the-storage-stack-devices-volumes-filesystems-and-mounts.md) and [Allocation and durability](handbook/operating-systems/41-space-allocation-caching-and-durability.md) | Exact mount or volume and a comparison of reachable file usage with filesystem allocation. |
+| A restored file that behaves differently | [File identity and links](handbook/operating-systems/39-file-identity-hard-links-and-symbolic-links.md) and [Metadata and extended data](handbook/operating-systems/40-metadata-timestamps-attributes-and-extended-data.md) | New and old object identities, the primary content check, and the policy or metadata the application needs. |
+| A command that works interactively and fails as a service | [Process creation and exit](handbook/operating-systems/42-process-creation-execution-and-lifecycle.md) and [Services and background work](handbook/operating-systems/46-services-daemons-and-background-work.md) | Executable, working directory, service identity, and launch error or exit result. |
+| A slow process with unclear resource pressure | [Scheduling and accounting](handbook/operating-systems/43-scheduling-priorities-and-resource-accounting.md) and [Virtual memory](handbook/operating-systems/44-virtual-memory-and-process-address-spaces.md) | A bounded CPU sample, process and host memory measurements, and the time window of the symptom. |
+| A pipeline that hangs after its writer appears to exit | [Interprocess communication](handbook/operating-systems/45-interprocess-communication-and-coordination.md) | The endpoints and which process still owns each one. |
+| A denied request despite access to the final filename | [Identity and permissions](handbook/operating-systems/48-identity-permissions-acls-and-privilege-boundaries.md) | The actual requester and the path component or policy that denied the operation. |
+
+Finish with the [cross-platform investigation](handbook/operating-systems/49-a-cross-platform-operating-system-investigation.md). Keep one evidence record that ties a process instance and a path to a specific observation, includes the command and operating system, and names a check that could disprove your diagnosis.
 
 ### Phase 1: Filesystem identity and storage
 
