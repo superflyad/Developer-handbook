@@ -174,6 +174,65 @@ Possible remedies include:
 
 Do not fix it with a post-commit alert if the invariant must never be false. Detection and compensation are appropriate only when temporary violation is explicitly allowed.
 
+### Practice: compare write skew across PostgreSQL isolation levels
+
+The roster must keep at least one active reviewer. Two reviewers each see two active rows and decide to deactivate themselves. Predict the results under PostgreSQL Repeatable Read and Serializable.
+
+Use Docker on a trusted local development machine. Start a disposable PostgreSQL 18.7 container with a stock image, no host port, and scratch data owned by the container. If the name is in use, choose a fresh name and use it in every command. The initialization password below is for this lab.
+
+```bash
+docker run --detach --rm --name handbook-postgres-skew --network none \
+  --env POSTGRES_PASSWORD=local-roster-lab \
+  postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
+```
+
+After startup, open the same `psql` command in two terminals named A and B. A successful connection confirms that the database is ready.
+
+```bash
+docker exec -it handbook-postgres-skew psql -X -U postgres -d postgres
+```
+
+In terminal A, create the initial roster. In both terminals, run `\set VERBOSITY verbose` so a database error includes its SQLSTATE.
+
+```sql
+CREATE TABLE reviewers (
+    name text PRIMARY KEY,
+    active boolean NOT NULL
+);
+INSERT INTO reviewers VALUES ('ada', true), ('jo', true);
+```
+
+Run the next block in A, then in B. Wait until both return `2` before making either update.
+
+```sql
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT count(*) FROM reviewers WHERE active;
+```
+
+Run this update in A and leave its transaction open.
+
+```sql
+UPDATE reviewers SET active = false WHERE name = 'ada';
+```
+
+Run this update in B.
+
+```sql
+UPDATE reviewers SET active = false WHERE name = 'jo';
+```
+
+Commit in A and then in B. After both commits, run the read below in A. Both updates committed and the count is `0`.
+
+```sql
+SELECT count(*) FROM reviewers WHERE active;
+```
+
+Reset the fixture in A with `UPDATE reviewers SET active = true;` and repeat the same schedule with `BEGIN ISOLATION LEVEL SERIALIZABLE;` in both terminals. One transaction fails with SQLSTATE `40001`. If a transaction aborts during an update, end that transaction with `ROLLBACK;`. After the other transaction commits, the final count is `1`. On a retry, begin a new transaction and read the count again. With one active reviewer, the decision is to keep that reviewer active.
+
+Use `\q` in both terminals and run `docker stop handbook-postgres-skew`. Docker removes the lab container and its anonymous data volume when it stops.
+
+[PostgreSQL's isolation documentation](https://www.postgresql.org/docs/18/transaction-iso.html#XACT-SERIALIZABLE) describes the difference between its Repeatable Read snapshots and Serializable conflict detection. Use the server's [complete-transaction retry guidance](https://www.postgresql.org/docs/18/mvcc-serialization-failure-handling.html) when implementing the rule. The predicate and write decision must both run again. This lab isolates a single database invariant.
+
 ## 11. Separate serializability from real-time order
 
 Serializability says committed transactions have an effect equivalent to some serial order. That order need not respect wall-clock completion between separate transactions.
