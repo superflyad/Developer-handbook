@@ -42,6 +42,16 @@ For example, start with [Git's working tree and index](handbook/git/25-the-worki
 
 Start with the decision you need to make. Use the linked chapters to find the relevant system boundary, then write down the observation that will tell you whether your next step worked.
 
+### Rehearse a report change across three boundaries
+
+A report producer will add an optional column and move publication into a job. Rehearse the change using the linked disposable fixtures. Each step answers a different question about the proposed release.
+
+1. [Check the existing consumer contracts](handbook/appendices/engineering-patterns.md#practice-check-compatibility-from-the-readers-side). Run both readers on the original and expanded CSV. Record the supported consumer that would fail and the compatibility condition that has to hold before the rollout.
+2. [Verify the proposed snapshot](handbook/git/36-a-complete-git-change-lifecycle.md#practice-test-the-files-the-reviewer-will-receive). Compare the failing staged candidate and passing working files before staging the repair. Record the candidate tree identity with its check result.
+3. [Rehearse an interrupted publication](handbook/automation/74-idempotency-state-retries-and-recovery.md#practice-publish-only-a-validated-report). Record the report readers can open after interruption and after a successful retry. If a service drains a queue before a rollout, use the [drain fixture](handbook/automation/76-scheduling-concurrency-and-work-queues.md#practice-verify-that-shutdown-drained-admitted-work) to check which job can still change the report.
+
+Finish with a review note that names the compatibility condition, the tested source state, and the last report readers can still access after failure. If the named-column reader passes while a supported positional reader fails, record how the positional reader will remain supported or be upgraded before approval.
+
 ### Make a first change in an unfamiliar repository
 
 Start in a checkout you are authorized to work on. Identify the project and the state you received before running setup or changing a file.
