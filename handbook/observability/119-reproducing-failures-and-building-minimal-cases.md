@@ -142,6 +142,50 @@ For deadlocks, coordinate each participant to hold one resource before requestin
 
 Instrumentation can change scheduling. This is the observer effect. Keep a lower-intrusion mode and compare the original signature. Stress repetition, scheduler variation, sanitizers, and record/replay tools may help, but each has boundaries.
 
+### Practice: reproduce a lost update without guessing a sleep duration
+
+Two workers should increment a shared count from zero to two. An intermittent report shows one. Predict the final count if both workers read zero before either writes. Then move the rendezvous outside a locked read-modify-write and predict the result again.
+
+Run this Python 3 fixture. A barrier establishes the interleaving and has a finite timeout. A barrier failure is a fixture error, distinct from the lost-update signature.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Lock
+
+
+def exercise(serialized):
+    total = 0
+    ready = Barrier(2, timeout=3)
+    lock = Lock()
+
+    def increment():
+        nonlocal total
+        if serialized:
+            ready.wait()
+            with lock:
+                total += 1
+            return
+
+        observed = total
+        ready.wait()
+        total = observed + 1
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        jobs = [workers.submit(increment) for _ in range(2)]
+        for job in jobs:
+            job.result(timeout=4)
+    return total
+
+
+assert exercise(serialized=False) == 1
+assert exercise(serialized=True) == 2
+print("The scheduled lost update reproduces; the locked increment preserves both changes.")
+```
+
+The first case proves that both workers read before either could write. The second starts both workers together and protects the read and write in one critical section. The barrier must sit outside that section so one waiting thread cannot prevent the other from reaching the rendezvous. When you reduce a production race, retain the smallest pair of operations and pause point needed for the failure signature. Then verify a normally concurrent test as well as the forced schedule.
+
+[Python's barrier documentation](https://docs.python.org/3/library/threading.html#barrier-objects) describes releasing the participants together and reporting a test timeout. This is a single-process example. Shared writes across processes or hosts need coordination at the durable effect boundary as described in [Chapter 110](../system-design/110-consistency-transactions-and-concurrent-change.md).
+
 ## 9. Capture data shape without copying sensitive data
 
 Failures often depend on shape rather than exact values:
