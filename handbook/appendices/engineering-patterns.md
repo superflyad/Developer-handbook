@@ -206,6 +206,48 @@ Composition is not automatically simpler. A monolith with clear modules may be m
 
 [Small Tools, Loosely Coupled](#small-tools-loosely-coupled), [Stable Interfaces](#stable-interfaces), and [Failure Containment](#failure-containment).
 
+### Practice: locate the retry boundary
+
+A workflow sends a report and then records its delivery. The report service accepted the first send, but the audit writer failed. Compare retrying the whole workflow with retrying the failing step. The fixture represents acceptance as an append to a list and retries once.
+
+```python
+def rehearse(retry_whole_workflow):
+    deliveries = []
+    audit = []
+    attempts = 0
+
+    def record(report):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("audit store unavailable")
+        audit.append(report)
+
+    def send_and_record(report):
+        deliveries.append(report)
+        record(report)
+
+    try:
+        send_and_record("r17")
+    except OSError:
+        if retry_whole_workflow:
+            send_and_record("r17")
+        else:
+            record("r17")
+
+    return len(deliveries), audit
+
+
+whole = rehearse(True)
+step = rehearse(False)
+assert whole == (2, ["r17"])
+assert step == (1, ["r17"])
+print("whole workflow", whole)
+print("failed step", step)
+```
+
+A successful final audit row leaves the duplicate send invisible unless the test observes deliveries. The narrow retry relies on knowing the first send was accepted. When the response is ambiguous or the process can restart between steps, apply [state and retries](../automation/74-idempotency-state-retries-and-recovery.md) to choose a durable checkpoint, provider lookup, or stable idempotency key before repeating the effect.
+
 ## Stable Interfaces
 
 ### Intent
