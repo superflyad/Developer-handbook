@@ -631,6 +631,20 @@ It reduces repeated debates, speculative abstraction, accidental lock-in, stale 
 
 Select one dependency that would be painful to replace. Find the accepted decision, cost and reliability assumptions, owner, export mechanism, compatibility boundary, and test proving the replacement path. Every missing item is part of the real lock-in.
 
+### Practice: record the end condition for a migration control
+
+A new application build honors an explicit zero retry limit. A temporary write control keeps zero out of shared configuration until all eligible readers can honor it. The deployment is progressing, and the team needs a record of when the control can be opened and later removed.
+
+| Decision record field | Example |
+| --- | --- |
+| Current constraint | An older reader can still process queued work and would substitute three for zero |
+| Enable condition | The owner verifies that all eligible workers in the enabled scope implement the new contract and that the proposed rollback build also supports it |
+| Evidence to record | Which readers could receive work, their observed revisions, and outcomes for explicit zero and omitted limits |
+| Fallback if evidence disagrees | Keep the new value disabled for that scope and identify the remaining old reader or rollback requirement |
+| Removal condition | The compatibility rule is now the common contract, ineligible readers are retired, and the remaining supported rollback paths preserve it |
+
+Give the enable and removal decisions owners. If the organization must keep the old binary as a fallback, record how the writer will keep incompatible values out of that binary's scope. Use [interface compatibility](107-interfaces-contracts-and-evolution.md) to surface the two reader behaviors and [queue state](../automation/76-scheduling-concurrency-and-work-queues.md) to include work still owned by an older process.
+
 ## Looking Ahead
 
 Chapter 117 integrates the complete Part IX method into one system design review: requirements, estimates, interfaces, data, consistency, asynchronous work, resilience, security, operations, cost, decisions, risks, and staged validation.
