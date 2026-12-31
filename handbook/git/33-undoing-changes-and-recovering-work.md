@@ -17,7 +17,7 @@ git diff --staged
 git log --oneline --decorate -n 8
 ```
 
-Ask: Is the change tracked? Is it staged? Is it committed? Is that commit published? Do I want to keep the file content, keep the commit in history, or reverse its effect? If uncertain, copy the affected file outside the disposable exercise repository or make a new, clearly named safety branch before changing a ref. A branch protects a committed tip; it does not protect uncommitted edits.
+Check whether the change is tracked, staged, committed, or published. Decide whether you need the file contents, the commit, or an inverse change. Use a separate copy to preserve uncommitted file contents. Create a safety branch at a verified commit when you need to retain that point in history.
 
 ## 2. A state-based decision table
 
@@ -155,7 +155,47 @@ Precise recovery preserves good work and avoids forcing teammates to repair rewr
 
 ## Practical Observation
 
-In a disposable repository, commit a file, change it, stage it, then run `git restore --staged -- file` and inspect both diffs. Commit another change, record its ID, and use `git reset --soft HEAD^` to observe what remains staged. Use `git reflog` to locate the former tip and create a `recovery/` branch at its explicit ID. Never run this sequence against this handbook's live branch.
+Run this in Bash or Git Bash. Use the disposable repository to compare recovery with a visible reversal.
+
+```bash
+lab=$(mktemp -d)
+cd -- "$lab" || exit 1
+git init -q -b main
+git config --local user.name 'Handbook Lab'
+git config --local user.email handbook@example.invalid
+git config --local commit.gpgSign false
+git config --local core.logAllRefUpdates true
+printf '%s\n' 'mode=stable' > config.txt
+git add -- config.txt
+git commit -qm 'Set stable mode'
+
+printf '%s\n' 'mode=trial' > config.txt
+git add -- config.txt
+git restore --staged -- config.txt
+git status --short
+
+git add -- config.txt
+git commit -qm 'Enable trial mode'
+git reset --soft 'HEAD^'
+git status --short
+git reflog show -n 3 --format='%H %gs' main
+```
+
+In the first status, `M` appears in the second status column because the change is unstaged. In the second status, `M` appears in the first column because the soft reset moved the branch back and kept the trial version staged. The reflog lists the previous branch tip with the subject `Enable trial mode`.
+
+```bash
+candidate=$(git rev-parse 'main@{1}')
+git show --format=oneline "$candidate" -- config.txt
+git branch recovery/trial "$candidate"
+git status --short
+
+git switch -c published-demo recovery/trial
+git revert --no-edit "$candidate"
+git log --oneline --graph --decorate --all
+git diff --exit-code main published-demo -- config.txt
+```
+
+In this fixture, `main@{1}` is the entry you just inspected. In a real recovery, use the verified full ID from the reflog. Creating the recovery branch keeps the staged change in place. The example uses a second local branch to model shared history. Its revert restores the same configuration as `main` and keeps the trial commit visible in ancestry, while `recovery/trial` still identifies the trial version.
 
 ## Looking Ahead
 
