@@ -71,6 +71,19 @@ Layering becomes harmful when it creates pass-through tiers, hides necessary con
 
 [Separation of Concerns](#separation-of-concerns), [Stable Interfaces](#stable-interfaces), and [Failure Containment](#failure-containment).
 
+### Practice: find the incomplete step after acceptance
+
+A customer receives HTTP 202 for a report request, then says the report never appeared. The receipt includes job ID `r17`. [HTTP 202 describes accepted processing that has yet to finish](https://www.rfc-editor.org/rfc/rfc9110.html#name-202-accepted). Start with the receipt and ask which subsequent transition you can prove for that exact job.
+
+| Evidence for `r17` | Next check |
+| --- | --- |
+| Receipt exists, job lookup is missing | Check where the acceptance path should have persisted the job and which store the lookup uses |
+| Job is running, no worker completion is recorded | Check the worker's active attempt and deadline |
+| Worker completed, publication pointer still names the earlier report | Inspect the promotion attempt, its validation result, and its owner |
+| Pointer names the new report, reader still sees the earlier one | Compare the customer's resolved route and observed report identity with the publisher's evidence |
+
+Write a handoff with the job identifier, the last verified transition, and the next test. If the worker shows completion and the pointer still names the earlier report, give the publication owner both observations. Then use [work queue state](../automation/76-scheduling-concurrency-and-work-queues.md) and the [cross-layer investigation](../observability/129-a-complete-cross-layer-engineering-investigation.md) to check what each component can establish.
+
 ## Separation of Concerns
 
 ### Intent
