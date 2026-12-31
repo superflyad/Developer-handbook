@@ -620,6 +620,65 @@ It removes command rediscovery, CI drift, stale artifacts, unnecessary rebuilds,
 
 Run the example in a disposable directory. Verify twice with the same `SOURCE_DATE_EPOCH`, record the manifest digest, and confirm the second build reports `unchanged`. Change one source byte and confirm the digest changes. Finally, create an unrelated sibling directory and prove `clean` removes only `build/`.
 
+### Practice: give the focused check a repeatable entry point
+
+A reviewer copies the check command while starting in a different directory. The command should still target the repository and report the check's actual result. This Python 3.11+ fixture places a wrapper and a test inside a temporary project, then invokes the wrapper from two directories.
+
+```python
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+RUNNER = """
+import subprocess
+import sys
+from pathlib import Path
+
+project = Path(__file__).resolve().parent
+result = subprocess.run(
+    [sys.executable, "-m", "unittest", "-v", "test_settings"], cwd=project,
+)
+raise SystemExit(result.returncode)
+"""
+TEST = """
+import unittest
+from pathlib import Path
+
+class SettingsTests(unittest.TestCase):
+    def test_expected_retry_limit(self):
+        self.assertEqual(Path("limit.txt").read_text(encoding="utf-8"), "0")
+"""
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    project = root / "project"
+    other = root / "other"
+    project.mkdir()
+    other.mkdir()
+    runner = project / "check.py"
+    runner.write_text(RUNNER, encoding="utf-8")
+    (project / "test_settings.py").write_text(TEST, encoding="utf-8")
+    setting = project / "limit.txt"
+    setting.write_text("0", encoding="utf-8")
+    (other / "limit.txt").write_text("3", encoding="utf-8")
+
+    def invoke(start):
+        return subprocess.run(
+            [sys.executable, str(runner)], cwd=start,
+            capture_output=True, text=True, timeout=10,
+        )
+
+    for start in (project, other):
+        result = invoke(start)
+        assert result.returncode == 0 and "test_expected_retry_limit" in result.stderr
+    setting.write_text("3", encoding="utf-8")
+    assert invoke(other).returncode == 1
+    print("both locations found the same check and reported the failure after the change")
+```
+
+[Python's subprocess interface](https://docs.python.org/3.14/library/subprocess.html#subprocess.run) exposes both the child working directory and return code. The check still depends on the selected interpreter and installed dependencies. Include the documented setup and the exact invocation in [the review handoff](../git/34-pull-requests-review-and-merge-policy.md) so another developer can reproduce the same scope.
+
 ## Looking Ahead
 
 A repeatable task still needs an owner, start policy, overlap rule, and capacity limit when it runs unattended. Chapter 76 adds schedules, locks, leases, queues, concurrency limits, backpressure, and run history.
