@@ -339,6 +339,45 @@ It prevents delimiter corruption, encoding incidents, parser disagreement, incom
 
 Create a disposable fixture set containing a line with an embedded newline, a filename with spaces and wildcard characters, CSV with a quoted comma and multiline field, and JSON with duplicate keys and an oversized integer. Run the parsers you intend to use, record disagreements, then write the explicit policy that removes each ambiguity. Delete the fixtures afterward.
 
+### Practice: check field presence across a partial update
+
+A retry configuration endpoint accepts an object-shaped JSON Merge Patch. Its settings have one optional integer override. A teammate proposes treating every falsy value as an omitted override. Verify the three operations before changing the request handler.
+
+```python
+import json
+
+
+def merge_retry_override(current, payload):
+    patch = json.loads(payload)
+    if type(patch) is not dict or patch.keys() - {"retry_limit"}:
+        raise ValueError("expected an object with an optional retry_limit member")
+
+    result = current.copy()
+    if "retry_limit" in patch:
+        value = patch["retry_limit"]
+        if value is None:
+            result.pop("retry_limit", None)
+        elif type(value) is int and value >= 0:
+            result["retry_limit"] = value
+        else:
+            raise ValueError("retry_limit must be a nonnegative integer or null")
+    return result
+
+
+original = {"retry_limit": 2}
+for payload, expected in (
+    ("{}", {"retry_limit": 2}),
+    ('{"retry_limit": null}', {}),
+    ('{"retry_limit": 0}', {"retry_limit": 0}),
+):
+    result = merge_retry_override(original, payload)
+    assert result == expected
+    print(payload, result)
+assert original == {"retry_limit": 2}
+```
+
+[JSON Merge Patch specifies removal with null and preserves members absent from an object patch](https://www.rfc-editor.org/rfc/rfc7396.html#section-2). The fixture exercises one member after constraining the input for this endpoint. A service that implements unrestricted JSON Merge Patch also needs the standard's rules for nested objects, arrays, and non-object values. Follow [interface compatibility](../system-design/107-interfaces-contracts-and-evolution.md) to record which update media type and presence semantics each client may use.
+
 ## Looking Ahead
 
 Structured data often marks the boundary where shell stops being the clearest tool. Chapter 68 introduces Python programs, modules, functions, collections, context managers, exceptions, and standard-library discovery for maintainable automation.
