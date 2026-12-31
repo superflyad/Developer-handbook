@@ -711,6 +711,18 @@ It reduces useless time series, cardinality explosions, invalid percentile math,
 
 Take one existing percentage dashboard. Write its numerator, denominator, measurement point, exclusion rules, no-traffic result, missing-data result, and aggregation order. If any answer is unknown, the percentage is not yet an indicator you can safely operate from.
 
+### Practice: check the denominator before advancing a canary
+
+A canary changes retries for explicit-zero configurations. The verification gate needs at least 20 completed probes in that class, with no more than one observed failure in the window. Compare the request counters before deciding to expand.
+
+| Window | Eligible probes | Observed failures | Decision under the stated gate |
+| --- | ---: | ---: | --- |
+| A | 0 | 0 | Collect eligible probes. The failure fraction is undefined |
+| B | 20 | 2 | Hold expansion and inspect the failures |
+| C | 20 | 0 | The sampled probe window satisfies the gate |
+
+Keep the observation window, candidate revision, cohort, and rule for completed probes with the counters. Compare the measured result with an unchanged control where practical. If there were no eligible probes, verify that the check reached the intended cohort and that its telemetry was collected. [Google's SRE Workbook describes choosing an SLI implementation and measuring it](https://sre.google/workbook/implementing-slos/). Use [verification after rollout](../automation/77-a-complete-ci-cd-automation-lifecycle.md) to tie the observation to the deployed candidate.
+
 ## Looking Ahead
 
 Chapter 122 connects a metric anomaly to causal request paths and sampled stack behavior, while separating distributed tracing from resource profiling.
